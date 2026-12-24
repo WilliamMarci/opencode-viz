@@ -1,0 +1,8 @@
+node_modules/
+.preview-venv/
+preview/.venv/
+__pycache__/
+*.pyc
+dist/
+.snapshots/
+*.log
