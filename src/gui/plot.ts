@@ -1,10 +1,10 @@
 import { compileExpression } from "../core/expr.ts";
 import { clamp, formatValue } from "../core/scale.ts";
 import { SCATTER_MARKERS, type PlotSpec } from "../core/types.ts";
-import { cleanText, legendNode, seriesRole, type GuiLegendEntry } from "./common.ts";
+import { cleanText, hasUnsupportedSvgGlyphs, legendNode, seriesRole, type GuiLegendEntry } from "./common.ts";
 import type { GuiKit, GuiNode } from "./host.ts";
 import { svgImageNode } from "./images.ts";
-import { nativeColor, resolveColor } from "./palette.ts";
+import { nativeColor, resolveColor, resolveRefColor } from "./palette.ts";
 import { plotToSvg } from "./plot-svg.ts";
 
 interface NativeLinePlan {
@@ -157,6 +157,44 @@ function fallbackPlotSummary(spec: PlotSpec, kit: GuiKit): GuiNode {
   return ui.col({ w: "full", gap: 6 }, rows);
 }
 
+/**
+ * Reference labels and annotations whose glyphs the SVG rasterizer cannot draw
+ * are listed below the chart as native text, preserving their meaning.
+ */
+function nativePlotNotes(spec: PlotSpec, kit: GuiKit): GuiNode[] {
+  const { ui, palette } = kit;
+  const rows: GuiNode[] = [];
+  for (const ref of spec.refs) {
+    if (!ref.label || !hasUnsupportedSvgGlyphs(ref.label)) continue;
+    rows.push(
+      ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
+        ui.box({ w: 8, h: 8, fill: resolveRefColor(ref.color, palette), radius: 2 }),
+        ui.text(`${ref.axis === "x" ? "x" : "y"} = ${formatValue(ref.value)} · ${cleanText(ref.label)}`, {
+          color: nativeColor("muted", palette),
+          size: 11,
+          wrap: true,
+          selectable: true,
+        }),
+      ]),
+    );
+  }
+  for (const note of spec.annotations) {
+    if (!hasUnsupportedSvgGlyphs(note.text)) continue;
+    rows.push(
+      ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
+        ui.box({ w: 8, h: 8, fill: resolveColor("accent", palette), radius: 2 }),
+        ui.text(`(${formatValue(note.x)}, ${formatValue(note.y)}) · ${cleanText(note.text)}`, {
+          color: nativeColor("muted", palette),
+          size: 11,
+          wrap: true,
+          selectable: true,
+        }),
+      ]),
+    );
+  }
+  return rows.length > 0 ? [ui.col({ w: "full", gap: 4, role: "group", label: "Chart notes" }, rows)] : [];
+}
+
 export function renderPlot(spec: PlotSpec, kit: GuiKit): GuiNode {
   const { ui, palette } = kit;
   const legend = legendNode(kit, plotLegendEntries(spec));
@@ -216,5 +254,29 @@ export function renderPlot(spec: PlotSpec, kit: GuiKit): GuiNode {
     const fallback = fallbackPlotSummary(spec, kit);
     return legend ? ui.col({ w: "full", gap: 8 }, [fallback, legend]) : fallback;
   }
-  return ui.col({ w: "full", gap: 8 }, [image, legend]);
+  const children: (GuiNode | null | false)[] = [];
+  if (spec.yLabel) {
+    children.push(
+      ui.text(cleanText(spec.yLabel), {
+        color: nativeColor("muted", palette),
+        size: 11,
+        weight: "medium",
+        selectable: true,
+      }),
+    );
+  }
+  children.push(image, ...nativePlotNotes(spec, kit));
+  if (spec.xLabel) {
+    children.push(
+      ui.text(cleanText(spec.xLabel), {
+        color: nativeColor("muted", palette),
+        size: 11,
+        w: "full",
+        textAlign: "center",
+        selectable: true,
+      }),
+    );
+  }
+  if (legend) children.push(legend);
+  return ui.col({ w: "full", gap: 8 }, children);
 }

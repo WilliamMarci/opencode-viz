@@ -1,5 +1,6 @@
 import { parseSvg, type SvgElement } from "../core/svg/parse.ts";
 import { normalizeAnsiToken, normalizeHex } from "../core/types.ts";
+import { hasUnsupportedSvgGlyphs } from "./common.ts";
 import type { GuiPalette } from "./host.ts";
 import { ANSI_HEX } from "./palette.ts";
 import { escapeXml, fmt } from "./svg-util.ts";
@@ -238,7 +239,12 @@ function attrString(pairs: readonly [string, string | undefined][]): string {
  * image rasterizer: resolve semantic colours/currentColor, normalize hairline
  * widths and font sizes, and convert arrow markers to real marker definitions.
  */
-export function normalizeSvgForGui(svg: string, palette: GuiPalette, label?: string): string {
+export function normalizeSvgForGui(
+  svg: string,
+  palette: GuiPalette,
+  label?: string,
+  externalText?: string[],
+): string {
   const doc = parseSvg(svg);
   const [vbX, vbY, vbW, vbH] = doc.viewBox;
   const scale = TARGET_WIDTH / vbW;
@@ -281,6 +287,11 @@ export function normalizeSvgForGui(svg: string, palette: GuiPalette, label?: str
     if (el.tag === "text") {
       const raw = el.text.trim();
       if (!raw) return;
+      if (hasUnsupportedSvgGlyphs(raw)) {
+        // The rasterizer has no CJK/emoji font; keep the geometry and surface the label as native text.
+        externalText?.push(raw);
+        return;
+      }
       const fill = resolveSvgPaint(ctx.fill !== "none" ? ctx.fill : "currentcolor", palette) ?? palette.text;
       const ratio = ctx.fontSize / vbH;
       const sizeClass: SizeClass =

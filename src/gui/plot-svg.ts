@@ -8,7 +8,7 @@ import {
   type PlotScale,
   type ReferenceLine,
 } from "../core/types.ts";
-import { cleanText, seriesRole } from "./common.ts";
+import { cleanText, hasUnsupportedSvgGlyphs, seriesRole } from "./common.ts";
 import type { GuiPalette } from "./host.ts";
 import { resolveRefColor } from "./palette.ts";
 import { escapeXml, fmt, svgDocument, svgLine, svgText } from "./svg-util.ts";
@@ -338,8 +338,8 @@ function cartesianSvg(spec: PlotSpec, palette: GuiPalette): PlotSvg {
   const width = 720;
   const left = 62;
   const right = 26;
-  const top = spec.yLabel ? 36 : 18;
-  const bottom = 48;
+  const top = 18;
+  const bottom = 32;
   const plotW = width - left - right;
   const plotH = clamp(spec.height * 22, 132, 396);
   const height = top + plotH + bottom;
@@ -555,7 +555,7 @@ function cartesianSvg(spec: PlotSpec, palette: GuiPalette): PlotSvg {
     if (!ref.label) continue;
     const color = resolveRefColor(ref.color, palette);
     const label = truncateLabel(ref.label, 40);
-    if (!label) continue;
+    if (!label || hasUnsupportedSvgGlyphs(label)) continue;
     if (ref.axis === "x") {
       if (ref.value < xLo || ref.value > xHi) continue;
       const x = clamp(xOf(ref.value) + 4, left + 2, left + plotW - 6);
@@ -571,6 +571,7 @@ function cartesianSvg(spec: PlotSpec, palette: GuiPalette): PlotSvg {
     const tyv = ty.forward(note.y);
     if (!Number.isFinite(txv) || !Number.isFinite(tyv)) continue;
     if (txv < txLo || txv > txHi || tyv < tyLo || tyv > tyHi) continue;
+    if (hasUnsupportedSvgGlyphs(note.text)) continue;
     const x = clamp(xOf(note.x) + 4, left + 2, left + plotW - 6);
     const y = clamp(yOf(note.y) - 4, top + 10, axisBottom - 2);
     data.push(svgText(x, y, truncateLabel(note.text, 60), { fill: palette.text, size: 11, weight: 500 }));
@@ -602,20 +603,6 @@ function cartesianSvg(spec: PlotSpec, palette: GuiPalette): PlotSvg {
     body.push(svgText(left - 8, y, tick.label, { fill: muted, size: 10, anchor: "end", baseline: "central" }));
   }
 
-  if (spec.yLabel) {
-    body.push(svgText(left, 14, truncateLabel(spec.yLabel, 48), { fill: muted, size: 11, weight: 500 }));
-  }
-  if (spec.xLabel) {
-    body.push(
-      svgText(left + plotW / 2, height - 10, truncateLabel(spec.xLabel, 60), {
-        fill: muted,
-        size: 11,
-        weight: 500,
-        anchor: "middle",
-      }),
-    );
-  }
-
   const names = inputSeries.filter((series) => series.name).map((series) => series.name as string);
   const label = spec.kind === "function" ? `Function plot y = ${cleanText(spec.expr ?? "")}` : `Plot${names.length ? `: ${names.join(", ")}` : ""}`;
   return { svg: svgDocument(width, height, body.join(""), label), aspect: width / height };
@@ -633,7 +620,7 @@ function boxSvg(spec: PlotSpec, palette: GuiPalette): PlotSvg {
   const rowH = 34;
   const plotW = width - left - right;
   const axisY = top + series.length * rowH + 8;
-  const height = axisY + 28 + (spec.xLabel ? 18 : 4);
+  const height = axisY + 30;
   const xOfRaw = (value: number, xLo: number, xHi: number): number => left + ((value - xLo) / (xHi - xLo)) * plotW;
 
   const values = series.flatMap((entry) => {
@@ -702,9 +689,6 @@ function boxSvg(spec: PlotSpec, palette: GuiPalette): PlotSvg {
     const x = xOf(tick.value);
     body.push(svgLine(x, axisY, x, axisY + 4, palette.axis, 1));
     body.push(svgText(x, axisY + 17, tick.label, { fill: palette.muted, size: 10, anchor: "middle" }));
-  }
-  if (spec.xLabel) {
-    body.push(svgText(left + plotW / 2, height - 8, truncateLabel(spec.xLabel, 60), { fill: palette.muted, size: 11, anchor: "middle" }));
   }
   const label = `Box plot: ${names.join(", ")}`;
   return { svg: svgDocument(width, height, body.join(""), label), aspect: width / height };

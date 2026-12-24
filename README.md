@@ -17,7 +17,8 @@ OpenCode V2 的生成式可视化插件：AI 在 Markdown 里写 `viz` 代码块
   - Timeline：横向区间图（━ 区间、◆ 里程碑、●/○ 事件）与纵向时间线。
   - **SVG 字符渲染器**：`svg` 组件自动转换到终端字符——线条为 2×4 点阵 Braille（Bresenham 像素级、单像素细线、自动修正字符宽高比），填充为覆盖率纹理，文字保留终端字符并支持 Unicode 大小档位、前景色与背景色；复杂图可用 Shell 生成 `.svg` 文件后以 `src` 导入（相对项目路径或绝对路径，≤ 60000 字符）。
 - **Desktop GUI 渲染器**（`src/gui/**` → esbuild 打包为 `gui/init.js`，≤ 2 MiB，无特权 capability）：
-  - 同一份 `VizDocument` 在 Desktop 生成原生 `UiNode` 树：Composition / Bar / Matrix / 纵向 Timeline 使用原生布局与文本；Sparkline 及均匀采样的简单折线/函数用 `ui.chart`；复杂 Plot（散点、误差棒、对数轴、直方图/阶梯/箱线图、参考线/标注、非均匀 X）和横向 Timeline 生成自包含 SVG，再经 `Images.FromSvg` + `ui.image` 渲染；`svg` 组件先通过严格子集校验并归一化为具体 SVG（解析 `currentColor`/语义色、归一化线宽与字号、转换箭头 marker）后渲染并支持点开放大。
+  - 同一份 `VizDocument` 在 Desktop 生成原生 `UiNode` 树：Composition / Bar / Matrix / 横向与纵向 Timeline 使用原生布局与文本；Sparkline 及均匀采样的简单折线/函数用 `ui.chart`；复杂 Plot（散点、误差棒、对数轴、直方图/阶梯/箱线图、参考线/标注、非均匀 X）生成自包含 SVG，再经 `Images.FromSvg` + `ui.image` 渲染；`svg` 组件先通过严格子集校验并归一化为具体 SVG（解析 `currentColor`/语义色、归一化线宽与字号、转换箭头 marker）后渲染并支持点开放大。
+  - **文字可读性处理**：Desktop 的 SVG 图片栅格化器没有 CJK/emoji 字形。Horizontal Timeline 因此完全使用原生布局（轨道按时间轴百分比定位）；Plot 的轴标签、图例以及非拉丁参考线/标注文字用原生文本渲染或列在图表下方；`svg` 组件中非拉丁 `<text>` 从栅格图像中移除，并以原生 “Labels” 标签条显示在图形下方（拉丁文字仍保留在图内原位），避免缺字或方框。
   - Desktop 的 `src` 导入仅支持**工作区内相对 `.svg` 路径**，经 `Workspace.ReadFileAsync` 异步读取、缓存并触发重绘；绝对路径仅 TUI 支持，加载失败/越界/非法 SVG 显示原生错误卡。
   - 流式未完成的 JSON 保持宿主代码块；结束后非法 DSL 显示原生错误卡（诊断路径 + 原始 JSON）；渲染异常回退宿主代码块。主题色经 `Theme.Resolve` + 数据色板解析，支持明暗主题与主题切换重绘。
   - Desktop 插件运行时没有 WebAssembly，且 `ui.markdown` 不排版数学公式：`viz` 内的 `math` 组件用纯 JS LaTeX→Unicode 近似显示（保留独立颜色），不覆盖宿主消息 Markdown 的公式渲染；TUI 仍使用内置 utftex。
@@ -129,7 +130,8 @@ pnpm dev -- --type waterfall --width 48 --plain
   - TUI 保留字符网格、Braille、覆盖率纹理和列宽重排；
   - Desktop 使用原生控件、可选择的文本、明暗主题 token、响应式布局和图片放大查看；
   - 没有 GUI 插件运行时的客户端（例如当前官方 wasm32 Web 端、未安装插件的客户端）继续显示宿主原生的高亮 JSON 代码块。
-- **组件映射**：Composition / Bar / Matrix / 纵向 Timeline 用原生布局；Sparkline 与简单均匀折线/函数用 `ui.chart`；复杂 Plot 和横向 Timeline 生成 SVG；`svg` 组件与导入的 `.svg` 经归一化后用 `Images.FromSvg` 渲染。SVG 的画家顺序、显式 `stroke` 颜色、`fill`、文字锚点/大小档位和 `currentColor` 都会被解析成 Desktop 栅格化器可读的具体属性。
+- **组件映射**：Composition / Bar / Matrix / 横向与纵向 Timeline 用原生布局；Sparkline 与简单均匀折线/函数用 `ui.chart`；复杂 Plot 生成 SVG（轴标签/图例在原生层，刻度和拉丁标注在图内）；`svg` 组件与导入的 `.svg` 经归一化后用 `Images.FromSvg` 渲染。SVG 的画家顺序、显式 `stroke` 颜色、`fill`、文字锚点/大小档位和 `currentColor` 都会被解析成 Desktop 栅格化器可读的具体属性。
+- **非拉丁文字**：Desktop 的 SVG 图片栅格化器缺少 CJK/emoji 字形，插件不会把这些字符留在图片里等待变成方框：横向 Timeline 和 Plot 轴标签/图例使用原生文本；Plot 的非拉丁参考线/标注列在图表下方；`svg` 组件中无法栅格化的标签以原生 “Labels” 标签条显示在图形下方。SVG 图内文字仍建议用短拉丁文字以保留原位标注。
 - **SVG `src` 导入**：Desktop 只允许工作区内相对 `.svg` 路径（`diagrams/arch.svg`），异步读取期间先保留原始代码块，完成后自动重绘；绝对路径、越界路径、超大文件与非法 SVG 给出原生错误卡。TUI 的相对/绝对路径行为保持不变。
 - **数学**：Desktop 不加载 WebAssembly，`ui.markdown` 也不排版 LaTeX，因此 `viz` 里的 `math` 组件会转成可选择的 Unicode 公式文本；常见符号、上下标、`\frac`、`\sqrt`、`\text`、`\mathbb` 等会转换，未知命令原样保留。宿主消息 Markdown 中的公式不在插件控制范围内。`math` / `mathColor` 仍是 TUI 选项。
 - **字体提示**：Desktop 的 SVG 图片栅格化器使用自带字体，可能缺少 CJK 字形；提示词因此建议 SVG 内文字、坐标轴标签/标注尽量使用短的拉丁字符，组件标题、图例和表格等原生 UI 文本不受此限制。
@@ -354,6 +356,6 @@ develop/         需求与后续规划
 - Matrix 的 `mini` 样式每平方格承载 2 列 × 2 行数据；列标签按列对列在上方，列数很多时会换行，极窄卡片下部分列会带提示地被裁掉。
 - `plot` 在显式 `xRange`/`yRange` 下对范围外的折线点直接跳过，不做线段裁剪；误差棒端点会夹在坐标范围内；这避免画出误导性的边界值，但曲线可能在边界处提前断开。
 - OpenCode 插件接口仍是较新的 V2 API；当前只针对已实测版本组合声明兼容性，升级 OpenCode 后先跑 `Chat` 冒烟会话。旧会话里选择的 `visualize` Agent 已改名为 `chat`，历史会话可能需要重新选择一次 Chat。
-- **Desktop GUI 限制**：需要 **OpenCode Desktop 2.6.7+**；2.6.6 不会把普通围栏代码块交给第三方 `AddCodeBlock`，因此 `viz` 会保持原始 JSON。OpenCode Desktop 的第三方 GUI 插件 API 仍标记为实验性（当前目标契约 1.22，2.6.7 类型为 1.23；消息内代码块回调由 2.6.7 加入），升级 Desktop 后应先跑 `pnpm typecheck:gui` 并在真实会话验证。Desktop 插件运行时没有 WebAssembly，`ui.markdown` 不渲染 LaTeX，所以 `viz` 内 `math` 只能做 Unicode 近似（矩阵/多行对齐等复杂公式不如 TUI 的 utftex）；不拦截、也不改变宿主自身消息 Markdown 的公式。Desktop 的 SVG 图片栅格化器自带字体缺少 CJK 字形，SVG/复杂 Plot 内的中文文字可能显示为缺字方框，重要中文标签应放在原生组件标题/图例中或改用短拉丁文字。
+- **Desktop GUI 限制**：需要 **OpenCode Desktop 2.6.7+**；2.6.6 不会把普通围栏代码块交给第三方 `AddCodeBlock`，因此 `viz` 会保持原始 JSON。OpenCode Desktop 的第三方 GUI 插件 API 仍标记为实验性（当前目标契约 1.22，2.6.7 类型为 1.23；消息内代码块回调由 2.6.7 加入），升级 Desktop 后应先跑 `pnpm typecheck:gui` 并在真实会话验证。Desktop 插件运行时没有 WebAssembly，`ui.markdown` 不渲染 LaTeX，所以 `viz` 内 `math` 只能做 Unicode 近似（矩阵/多行对齐等复杂公式不如 TUI 的 utftex）；不拦截、也不改变宿主自身消息 Markdown 的公式。Desktop 的 SVG 图片栅格化器本身缺少 CJK/emoji 字形，因此 SVG 内的非拉丁文字会被移到图形下方的原生标签条/注释里，而不是保持原位；横向 Timeline 与 Plot 的轴标签/图例已经是原生文本。SVG 内希望原位显示的标签请用拉丁字符。
 - GUI 的 `src` 导入缓存不监听工作区文件变更（同一会话内同路径只读一次）；仅支持工作区相对路径；没有导出/保存等写操作。Web/远程手机（wasm32）当前官方不加载第三方 GUI 插件，会回退显示原始 `viz` JSON，这是设计内的降级路径。
 - Textual 预览与 OpenCode 使用同一核心和字符布局，但字体渲染、换行细节与主题 token 的最终观感仍以真实 OpenCode TUI 为准。

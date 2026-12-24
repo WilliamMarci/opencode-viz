@@ -1705,8 +1705,8 @@ function formatValue(value) {
 }
 function formatPercent(ratio, digits = 1) {
   if (!Number.isFinite(ratio)) return "\u2013";
-  const pct2 = ratio * 100;
-  const rounded = Math.abs(pct2 - Math.round(pct2)) < 0.05 ? Math.round(pct2).toString() : pct2.toFixed(digits);
+  const pct3 = ratio * 100;
+  const rounded = Math.abs(pct3 - Math.round(pct3)) < 0.05 ? Math.round(pct3).toString() : pct3.toFixed(digits);
   return `${rounded}%`;
 }
 function trimZeros(text) {
@@ -1972,6 +1972,9 @@ function heatRange(values, fixedMin, fixedMax) {
 }
 function cleanText(text) {
   return sanitizeText(text ?? "");
+}
+function hasUnsupportedSvgGlyphs(text) {
+  return /[\u1100-\u11FF\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFFEF]|[\u{1F000}-\u{1FAFF}]/u.test(text);
 }
 function valueWithUnit(value, unit = "") {
   return value === null || !Number.isFinite(value) ? "\u2013" : `${formatValue(value)}${unit}`;
@@ -3263,8 +3266,8 @@ function cartesianSvg(spec, palette) {
   const width = 720;
   const left = 62;
   const right = 26;
-  const top = spec.yLabel ? 36 : 18;
-  const bottom = 48;
+  const top = 18;
+  const bottom = 32;
   const plotW = width - left - right;
   const plotH = clamp(spec.height * 22, 132, 396);
   const height = top + plotH + bottom;
@@ -3459,7 +3462,7 @@ function cartesianSvg(spec, palette) {
     if (!ref.label) continue;
     const color = resolveRefColor(ref.color, palette);
     const label2 = truncateLabel(ref.label, 40);
-    if (!label2) continue;
+    if (!label2 || hasUnsupportedSvgGlyphs(label2)) continue;
     if (ref.axis === "x") {
       if (ref.value < xLo || ref.value > xHi) continue;
       const x = clamp(xOf(ref.value) + 4, left + 2, left + plotW - 6);
@@ -3475,6 +3478,7 @@ function cartesianSvg(spec, palette) {
     const tyv = ty.forward(note.y);
     if (!Number.isFinite(txv) || !Number.isFinite(tyv)) continue;
     if (txv < txLo || txv > txHi || tyv < tyLo || tyv > tyHi) continue;
+    if (hasUnsupportedSvgGlyphs(note.text)) continue;
     const x = clamp(xOf(note.x) + 4, left + 2, left + plotW - 6);
     const y = clamp(yOf(note.y) - 4, top + 10, axisBottom - 2);
     data.push(svgText(x, y, truncateLabel(note.text, 60), { fill: palette.text, size: 11, weight: 500 }));
@@ -3500,19 +3504,6 @@ function cartesianSvg(spec, palette) {
     body.push(svgLine(left - 4, y, left, y, axisColor, 1));
     body.push(svgText(left - 8, y, tick.label, { fill: muted, size: 10, anchor: "end", baseline: "central" }));
   }
-  if (spec.yLabel) {
-    body.push(svgText(left, 14, truncateLabel(spec.yLabel, 48), { fill: muted, size: 11, weight: 500 }));
-  }
-  if (spec.xLabel) {
-    body.push(
-      svgText(left + plotW / 2, height - 10, truncateLabel(spec.xLabel, 60), {
-        fill: muted,
-        size: 11,
-        weight: 500,
-        anchor: "middle"
-      })
-    );
-  }
   const names = inputSeries.filter((series) => series.name).map((series) => series.name);
   const label = spec.kind === "function" ? `Function plot y = ${cleanText(spec.expr ?? "")}` : `Plot${names.length ? `: ${names.join(", ")}` : ""}`;
   return { svg: svgDocument(width, height, body.join(""), label), aspect: width / height };
@@ -3529,7 +3520,7 @@ function boxSvg(spec, palette) {
   const rowH = 34;
   const plotW = width - left - right;
   const axisY = top + series.length * rowH + 8;
-  const height = axisY + 28 + (spec.xLabel ? 18 : 4);
+  const height = axisY + 30;
   const xOfRaw = (value, xLo2, xHi2) => left + (value - xLo2) / (xHi2 - xLo2) * plotW;
   const values = series.flatMap((entry) => {
     const box = entry.box;
@@ -3592,9 +3583,6 @@ function boxSvg(spec, palette) {
     const x = xOf(tick.value);
     body.push(svgLine(x, axisY, x, axisY + 4, palette.axis, 1));
     body.push(svgText(x, axisY + 17, tick.label, { fill: palette.muted, size: 10, anchor: "middle" }));
-  }
-  if (spec.xLabel) {
-    body.push(svgText(left + plotW / 2, height - 8, truncateLabel(spec.xLabel, 60), { fill: palette.muted, size: 11, anchor: "middle" }));
   }
   const label = `Box plot: ${names.join(", ")}`;
   return { svg: svgDocument(width, height, body.join(""), label), aspect: width / height };
@@ -3739,6 +3727,39 @@ function fallbackPlotSummary(spec, kit) {
   });
   return ui2.col({ w: "full", gap: 6 }, rows);
 }
+function nativePlotNotes(spec, kit) {
+  const { ui: ui2, palette } = kit;
+  const rows = [];
+  for (const ref of spec.refs) {
+    if (!ref.label || !hasUnsupportedSvgGlyphs(ref.label)) continue;
+    rows.push(
+      ui2.row({ w: "full", gap: 6, align: "center", wrap: true }, [
+        ui2.box({ w: 8, h: 8, fill: resolveRefColor(ref.color, palette), radius: 2 }),
+        ui2.text(`${ref.axis === "x" ? "x" : "y"} = ${formatValue(ref.value)} \xB7 ${cleanText(ref.label)}`, {
+          color: nativeColor("muted", palette),
+          size: 11,
+          wrap: true,
+          selectable: true
+        })
+      ])
+    );
+  }
+  for (const note of spec.annotations) {
+    if (!hasUnsupportedSvgGlyphs(note.text)) continue;
+    rows.push(
+      ui2.row({ w: "full", gap: 6, align: "center", wrap: true }, [
+        ui2.box({ w: 8, h: 8, fill: resolveColor("accent", palette), radius: 2 }),
+        ui2.text(`(${formatValue(note.x)}, ${formatValue(note.y)}) \xB7 ${cleanText(note.text)}`, {
+          color: nativeColor("muted", palette),
+          size: 11,
+          wrap: true,
+          selectable: true
+        })
+      ])
+    );
+  }
+  return rows.length > 0 ? [ui2.col({ w: "full", gap: 4, role: "group", label: "Chart notes" }, rows)] : [];
+}
 function renderPlot(spec, kit) {
   const { ui: ui2, palette } = kit;
   const legend = legendNode(kit, plotLegendEntries(spec));
@@ -3746,9 +3767,9 @@ function renderPlot(spec, kit) {
     const plan = nativeLinePlan(spec, kit);
     if (plan) {
       const height = clamp(120 + (spec.height - 6) * 18, 120, 360);
-      const children = [];
+      const children2 = [];
       if (spec.yLabel) {
-        children.push(
+        children2.push(
           ui2.text(cleanText(spec.yLabel), {
             color: nativeColor("muted", palette),
             size: 11,
@@ -3757,7 +3778,7 @@ function renderPlot(spec, kit) {
           })
         );
       }
-      children.push(
+      children2.push(
         ui2.chart({
           kind: "line",
           w: "full",
@@ -3769,12 +3790,12 @@ function renderPlot(spec, kit) {
           label: `${spec.kind === "function" ? "Function plot" : "Line chart"}${plan.series.length === 1 && plan.series[0].name ? `: ${plan.series[0].name}` : ""}`
         })
       );
-      if (legend) children.push(legend);
+      if (legend) children2.push(legend);
       const footer = [];
       if (plan.xCaption) footer.push(plan.xCaption);
       if (spec.xLabel) footer.push(cleanText(spec.xLabel));
       if (footer.length > 0) {
-        children.push(
+        children2.push(
           ui2.text(footer.join(" \xB7 "), {
             color: nativeColor("muted", palette),
             size: 11,
@@ -3783,7 +3804,7 @@ function renderPlot(spec, kit) {
           })
         );
       }
-      return ui2.col({ w: "full", gap: 6 }, children);
+      return ui2.col({ w: "full", gap: 6 }, children2);
     }
   }
   const { svg, aspect } = plotToSvg(spec, palette);
@@ -3793,7 +3814,31 @@ function renderPlot(spec, kit) {
     const fallback = fallbackPlotSummary(spec, kit);
     return legend ? ui2.col({ w: "full", gap: 8 }, [fallback, legend]) : fallback;
   }
-  return ui2.col({ w: "full", gap: 8 }, [image, legend]);
+  const children = [];
+  if (spec.yLabel) {
+    children.push(
+      ui2.text(cleanText(spec.yLabel), {
+        color: nativeColor("muted", palette),
+        size: 11,
+        weight: "medium",
+        selectable: true
+      })
+    );
+  }
+  children.push(image, ...nativePlotNotes(spec, kit));
+  if (spec.xLabel) {
+    children.push(
+      ui2.text(cleanText(spec.xLabel), {
+        color: nativeColor("muted", palette),
+        size: 11,
+        w: "full",
+        textAlign: "center",
+        selectable: true
+      })
+    );
+  }
+  if (legend) children.push(legend);
+  return ui2.col({ w: "full", gap: 8 }, children);
 }
 
 // src/gui/sparkline.ts
@@ -4086,7 +4131,7 @@ var GEOMETRY_ATTRS = {
 function attrString(pairs) {
   return pairs.filter(([, value]) => value !== void 0 && value !== "").map(([key, value]) => ` ${key}="${escapeXml(String(value))}"`).join("");
 }
-function normalizeSvgForGui(svg, palette, label) {
+function normalizeSvgForGui(svg, palette, label, externalText) {
   const doc = parseSvg(svg);
   const [vbX, vbY, vbW, vbH] = doc.viewBox;
   const scale = TARGET_WIDTH / vbW;
@@ -4126,6 +4171,10 @@ function normalizeSvgForGui(svg, palette, label) {
     if (el.tag === "text") {
       const raw = el.text.trim();
       if (!raw) return;
+      if (hasUnsupportedSvgGlyphs(raw)) {
+        externalText?.push(raw);
+        return;
+      }
       const fill2 = resolveSvgPaint(ctx.fill !== "none" ? ctx.fill : "currentcolor", palette) ?? palette.text;
       const ratio = ctx.fontSize / vbH;
       const sizeClass = ctx.sizeClass ?? (ratio <= 0.065 ? "small" : ratio <= 0.13 ? "normal" : ratio <= 0.22 ? "large" : "huge");
@@ -4206,13 +4255,26 @@ function renderSvgComponent(spec, kit) {
   const label = `${cleanText(spec.title) || "SVG diagram"}${request}`;
   const aspect = svgAspect(spec.svg);
   let image = null;
+  const externalText = [];
   try {
-    const normalized = normalizeSvgForGui(spec.svg, palette, label);
+    const normalized = normalizeSvgForGui(spec.svg, palette, label, externalText);
     image = svgImageNode(kit, normalized, { aspect, label });
   } catch {
     image = null;
   }
-  if (image) return image;
+  if (image) {
+    const pending = [...new Set(externalText.map((text) => cleanText(text)).filter(Boolean))];
+    if (pending.length === 0) return image;
+    const labels = ui2.row({ w: "full", gap: 6, wrap: true, align: "center", role: "group", label: "SVG labels" }, [
+      ui2.text("Labels", { color: nativeColor("faint", palette), size: 11, weight: "medium", noWrap: true }),
+      ...pending.map(
+        (text) => ui2.box({ fill: "surface-2", radius: 4, px: 6, py: 2, shrink: true }, [
+          ui2.text(text, { color: nativeColor("text", palette), size: 11, selectable: true })
+        ])
+      )
+    ]);
+    return ui2.col({ w: "full", gap: 6 }, [image, labels]);
+  }
   return ui2.col({ w: "full", gap: 4, fill: "surface-1", radius: 8, pad: 10 }, [
     ui2.text("SVG preview unavailable", { color: nativeColor("warning", palette), size: 12, weight: "semibold" }),
     ui2.text("This client could not rasterize the SVG.", {
@@ -4237,26 +4299,10 @@ function itemRole(item, index) {
   if (item.kind === "milestone") return "warning";
   return seriesRole(index);
 }
-function ticksWithin(lo, hi, target) {
-  if (!(hi > lo)) return { values: [lo], step: 1 };
-  const step = niceStep(hi - lo, Math.max(1, target));
-  const values = [];
-  const start = Math.ceil(lo / step - 1e-9);
-  const end = Math.floor(hi / step + 1e-9);
-  for (let i = start; i <= end; i++) {
-    const value = Number((i * step).toPrecision(12));
-    if (value >= lo - step * 1e-9 && value <= hi + step * 1e-9) values.push(Math.abs(value) < step * 1e-9 ? 0 : value);
-  }
-  if (values.length === 0) return { values: [lo, hi], step: (hi - lo) / 2 };
-  if (values.length === 1 && !(values[0] === lo && values[0] === hi)) {
-    return { values: [lo, ...values, hi], step: (hi - lo) / 2 };
-  }
-  return { values, step };
+function pct2(value) {
+  return `${Math.max(0, Math.min(100, value)).toFixed(2)}%`;
 }
-function timelineToSvg(spec, palette) {
-  const unit = spec.unit ?? "";
-  const width = 720;
-  const height = 36 + spec.items.length * 28 + 16;
+function domainOf(spec) {
   let lo = Number.POSITIVE_INFINITY;
   let hi = Number.NEGATIVE_INFINITY;
   for (const item of spec.items) {
@@ -4268,63 +4314,102 @@ function timelineToSvg(spec, palette) {
     lo -= pad;
     hi += pad;
   }
-  const maxChars = Math.min(26, Math.max(...spec.items.map((item) => cleanText(item.label).length)));
-  const labelW = clamp(maxChars * 6.6 + 16, 96, 200);
-  const plotX = labelW;
-  const plotW = width - plotX - 28;
-  const top = 34;
-  const xOf = (value) => plotX + (value - lo) / (hi - lo) * plotW;
-  const { values: tickValues, step } = ticksWithin(lo, hi, 5);
-  const body = [];
-  const seenTicks = [];
-  for (const value of tickValues) {
-    const x = xOf(value);
-    const label = formatTick(value, step);
-    const approx = label.length * 5.5;
-    const anchor = x - plotX < approx / 2 ? "start" : x > plotX + plotW - approx / 2 ? "end" : "middle";
-    if (seenTicks.some((seen) => Math.abs(seen - x) < 8)) continue;
-    seenTicks.push(x);
-    body.push(svgText(x, 16, label, { fill: palette.muted, size: 10, anchor }));
-    body.push(svgLine(x, top - 8, x, height - 12, palette.grid, 1, void 0, 0.55));
+  return [lo, hi];
+}
+function trackOf(item, index, spec, kit, lo, hi) {
+  const { ui: ui2, palette } = kit;
+  const span = hi - lo || 1;
+  const fraction = (value) => clamp((value - lo) / span, 0, 1);
+  const role = itemRole(item, index);
+  const children = [];
+  if (item.kind === "interval") {
+    const left = fraction(item.start) * 100;
+    const width = Math.max(0.8, (fraction(item.end) - fraction(item.start)) * 100);
+    if (left > 0.01) children.push(ui2.box({ w: pct2(left), h: "full", shrink: false }));
+    children.push(
+      ui2.box({
+        w: pct2(Math.min(width, Math.max(0.8, 100 - left))),
+        h: 8,
+        fill: resolveColor(role, palette),
+        radius: 4,
+        shrink: false,
+        label: `${cleanText(item.label)}: ${timeText(item.start, spec.unit ?? "")}\u2013${timeText(item.end, spec.unit ?? "")}`
+      })
+    );
+  } else {
+    const left = Math.max(0, Math.min(96, fraction(item.at) * 100 - 1.5));
+    if (left > 0.01) children.push(ui2.box({ w: pct2(left), h: "full", shrink: false }));
+    const glyph = item.kind === "milestone" ? "\u25C6" : item.hollow ? "\u25CB" : "\u25CF";
+    children.push(
+      ui2.text(glyph, {
+        color: nativeColor(role, palette),
+        size: 13,
+        weight: item.kind === "milestone" ? "bold" : void 0,
+        mono: true,
+        noWrap: true
+      })
+    );
   }
-  spec.items.forEach((item, index) => {
-    const y = top + 14 + index * 28;
+  return ui2.box({ grow: 1, h: 22, justify: "start" }, [
+    ui2.row(
+      { w: "full", h: "full", gap: 0, align: "center", wrap: false, fill: "surface-1", radius: 4 },
+      children
+    )
+  ]);
+}
+function renderHorizontal(spec, kit) {
+  const { ui: ui2, palette } = kit;
+  const unit = spec.unit ?? "";
+  const [lo, hi] = domainOf(spec);
+  const labelW = 112;
+  const valueW = 88;
+  const axis = ui2.row({ w: "full", gap: 8, align: "center", wrap: false }, [
+    ui2.box({ w: labelW, shrink: false }),
+    ui2.box({ grow: 1 }, [
+      ui2.row({ w: "full", gap: 4, align: "center", justify: "between", wrap: false }, [
+        ui2.text(`${formatValue(lo)}`, {
+          color: nativeColor("muted", palette),
+          size: 10,
+          tabular: true,
+          noWrap: true,
+          selectable: true
+        }),
+        ui2.text(`${formatValue(hi)}${unit}`, {
+          color: nativeColor("muted", palette),
+          size: 10,
+          tabular: true,
+          noWrap: true,
+          selectable: true
+        })
+      ])
+    ]),
+    ui2.box({ w: valueW, shrink: false })
+  ]);
+  const rows = spec.items.map((item, index) => {
     const role = itemRole(item, index);
-    const color = resolveColor(role, palette);
-    const label = cleanText(item.label);
-    const truncated = label.length > 30 ? `${label.slice(0, 29)}\u2026` : label;
-    body.push(svgText(0, y, truncated, { fill: palette.text, size: 12, baseline: "central" }));
-    if (item.kind === "interval") {
-      const x1 = xOf(item.start);
-      const x2 = Math.max(x1 + 4, xOf(item.end));
-      body.push(
-        `<line x1="${fmt(x1)}" y1="${fmt(y)}" x2="${fmt(x2)}" y2="${fmt(y)}" stroke="${escapeXml(color)}" stroke-width="6" stroke-linecap="round" />`
-      );
-      const range = `${timeText(item.start, unit)}\u2013${timeText(item.end, unit)}`;
-      if (x2 + 8 + range.length * 5.5 <= width - 8) {
-        body.push(svgText(x2 + 8, y, range, { fill: palette.muted, size: 10, baseline: "central" }));
-      }
-    } else {
-      const x = xOf(item.at);
-      if (item.kind === "milestone") {
-        body.push(
-          `<path d="M ${fmt(x)} ${fmt(y - 6)} L ${fmt(x + 6)} ${fmt(y)} L ${fmt(x)} ${fmt(y + 6)} L ${fmt(x - 6)} ${fmt(y)} Z" fill="${escapeXml(color)}" />`
-        );
-      } else {
-        body.push(
-          `<circle cx="${fmt(x)}" cy="${fmt(y)}" r="5" fill="${item.hollow ? "none" : escapeXml(color)}" stroke="${escapeXml(color)}" stroke-width="1.5" />`
-        );
-      }
-      const at = timeText(item.at, unit);
-      const atWidth = at.length * 5.5;
-      if (x + 10 + atWidth <= width - 8) {
-        body.push(svgText(x + 10, y, at, { fill: palette.muted, size: 10, baseline: "central" }));
-      } else if (x - 10 - atWidth >= 0) {
-        body.push(svgText(x - 10, y, at, { fill: palette.muted, size: 10, anchor: "end", baseline: "central" }));
-      }
-    }
+    const valueText = item.kind === "interval" ? `${timeText(item.start, unit)}\u2013${timeText(item.end, unit)}` : timeText(item.at, unit);
+    return ui2.row({ w: "full", gap: 8, align: "center", wrap: false }, [
+      ui2.box({ w: labelW, shrink: false }, [
+        ui2.text(cleanText(item.label), {
+          color: nativeColor("text", palette),
+          size: 12,
+          wrap: true,
+          selectable: true
+        })
+      ]),
+      trackOf(item, index, spec, kit, lo, hi),
+      ui2.box({ w: valueW, shrink: false, align: "end" }, [
+        ui2.text(valueText, {
+          color: nativeColor("muted", palette),
+          size: 11,
+          tabular: true,
+          noWrap: true,
+          selectable: true
+        })
+      ])
+    ]);
   });
-  return { svg: svgDocument(width, height, body.join(""), "Timeline"), aspect: width / height };
+  return ui2.col({ w: "full", gap: 8, role: "list", label: "Timeline" }, [axis, ...rows]);
 }
 function renderVerticalList(spec, kit) {
   const { ui: ui2, palette } = kit;
@@ -4378,12 +4463,7 @@ function renderVerticalList(spec, kit) {
   return ui2.col({ w: "full", gap: 10, role: "list", label: "Timeline" }, rows);
 }
 function renderTimeline(spec, kit) {
-  if (spec.style === "horizontal") {
-    const { svg, aspect } = timelineToSvg(spec, kit.palette);
-    const image = svgImageNode(kit, svg, { aspect, label: "Timeline" });
-    if (image) return image;
-    return renderVerticalList(spec, kit);
-  }
+  if (spec.style === "horizontal") return renderHorizontal(spec, kit);
   return renderVerticalList(spec, kit);
 }
 

@@ -288,9 +288,10 @@ OpenCode Transcript
 - 包结构：同一 npm 包导出 `.`（服务端 Chat Agent）、`./tui`（TUI 渲染器）、`./core` 与 `./gui-experimental` → `gui/plugin.toml`。`gui/` 包含 `plugin.toml`（`id = "opencode-visualize"`，`contract = "1.22"`，无 capability）与 esbuild 生成并提交的 `init.js`（CJS、ES2021，外部化 `@opencode/*`/`@rune/*`，单文件 < 2 MiB）。
 - 共享边界：GUI 只依赖核心解析/校验/比例尺/表达式与类型，不引用 Node、ANSI 或 TUI `CellBuffer` 渲染链；布局与绘制原语完全按客户端选择。
 - GUI 呈现策略：
-  - Composition / Bar / Matrix / 纵向 Timeline 使用原生 `UiNode` 布局与文本；
+  - Composition / Bar / Matrix / 横向与纵向 Timeline 使用原生 `UiNode` 布局与文本（横向 Timeline 轨道用百分比定位，全部标签/单位保持原生文本）；
   - Sparkline 及均匀采样的简单折线/函数使用宿主 `ui.chart`；
-  - 复杂 Plot（散点、误差棒、对数轴、直方图/阶梯/箱线图、参考线/标注、非均匀 X、混合类型）与横向 Timeline 生成自包含 SVG，经 `Images.FromSvg` + `ui.image` 渲染，支持放大预览；SVG 图像按内容缓存并在不再使用/插件销毁时释放；
+  - 复杂 Plot（散点、误差棒、对数轴、直方图/阶梯/箱线图、参考线/标注、非均匀 X、混合类型）生成自包含 SVG，经 `Images.FromSvg` + `ui.image` 渲染，支持放大预览；SVG 图像按内容缓存并在不再使用/插件销毁时释放；
+  - 非拉丁文字：Desktop SVG 图片栅格化器缺少 CJK/emoji 字形。Plot 轴标签/图例使用原生文本，非拉丁参考线/标注列在图表下方；`svg` 组件中无法栅格化的 `<text>` 从 SVG 中移除并以原生标签条显示在图形下方；拉丁文字保留在 SVG 原位；
   - `svg` 组件先用严格子集校验，再归一化为具体 SVG（解析 `currentColor`/语义色/ANSI/hex、字号档位、细线线宽、箭头 marker、画家顺序），交给 `Images.FromSvg`；
   - `math` 组件在 Desktop 用纯 JS LaTeX→Unicode 近似显示（Desktop 插件运行时无 WebAssembly，`ui.markdown` 不排版公式），保留独立颜色；TUI 继续使用内置 utftex；不改写宿主消息 Markdown 的公式。
 - 生命周期与降级：
@@ -306,4 +307,4 @@ OpenCode Transcript
   - 在 OpenCode Desktop 2.6.6（`opencode-rune`）插件宿主中通过 `composer.before` 槽位快照实测原生组件、生成 SVG（散点/误差棒/直方图/箱形/横向时间线）、SVG 归一化与明暗主题；
   - 在 OpenCode Desktop 2.6.7（`opencode-rune 2.6.7`）中实测打包产物的围栏代码块回调：将真实会话的 `viz` 内容送入同一 `AddCodeBlock` 路径后正确显示 SVG 图形与 caption；
   - 版本要求：**Desktop 2.6.7+**。2.6.6 的 Markdown `code_card` 路径不调用第三方 `AddCodeBlock`（仅内置 `ui` fence 经 genui 调用 `code_block`），因此插件在 2.6.6 中虽可加载并信任，但消息内 `viz` 块仍显示原始 JSON；升级到 2.6.7 后同一插件无需修改即可生效；
-  - 已知宿主限制：宿主 SVG 图片栅格化器缺少 CJK 字形，SVG/复杂 Plot 内中文标签提示词建议改用短拉丁文字，界面原生文本不受限；GUI `src` 缓存不监听文件变更。
+  - 已知宿主限制：宿主 SVG 图片栅格化器缺少 CJK/emoji 字形，插件已通过原生 Timeline/轴标签/图例、图表下方注释和 SVG 图形下方原生标签条避免缺字；SVG 内原位标签仍建议使用短拉丁文字。GUI `src` 缓存不监听文件变更。

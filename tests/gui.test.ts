@@ -7,7 +7,6 @@ import { isReadableUnicodeMath, latexToUnicode } from "../src/gui/math-unicode.t
 import { normalizeSvgForGui } from "../src/gui/svg-normalize.ts";
 import { buildGuiErrorCard, renderGuiSource } from "../src/gui/render.ts";
 import { createSvgSourceResolver, resolveDocSvgSources, validateGuiSvgPath } from "../src/gui/sources.ts";
-import { timelineToSvg } from "../src/gui/timeline.ts";
 import { parseVizSource } from "../src/core/parse.ts";
 
 interface FakeNode {
@@ -346,29 +345,39 @@ describe("GUI timeline", () => {
     expect(byKind(fake.node, "text").some((n) => n.content === "◆")).toBe(true);
   });
 
-  it("renders the horizontal style as a generated SVG image with a native fallback", () => {
-    const fake = render({ ...timeline, style: "horizontal" });
-    expect(fake.svgImages.length).toBe(1);
-    const svg = fake.svgImages[0];
-    expect(svg).toContain("Launch");
-    expect(svg).toContain("Build");
-    expect(svg).toContain("10h");
-    expect(svg).toContain("<line");
-    expect(byKind(fake.node, "image")[0].props.preview).toBe(true);
-    expect(byKind(fake.node, "image")[0].props.label).toBe("Timeline");
-
-    const fallback = render({ ...timeline, style: "horizontal" }, { images: false });
-    expect(textOf(fallback.node)).toContain("Launch");
-    expect(fallback.calls.image).toBe(0);
+  it("renders the horizontal style natively so CJK labels and units stay real text", () => {
+    const fake = render({
+      type: "timeline",
+      style: "horizontal",
+      unit: "天",
+      items: [
+        { kind: "interval", label: "环境搭建", start: 0, end: 5 },
+        { kind: "interval", label: "数据迁移", start: 4, end: 14 },
+        { kind: "event", label: "评审", at: 8, hollow: true },
+        { kind: "milestone", label: "发布", at: 12 },
+        { kind: "event", label: "Beta", at: 19 },
+      ],
+    });
+    expect(fake.calls.image).toBe(0);
+    expect(fake.svgImages.length).toBe(0);
+    const text = textOf(fake.node);
+    for (const expected of ["环境搭建", "数据迁移", "评审", "发布", "Beta", "0天–5天", "4天–14天", "8天", "12天", "19天"]) {
+      expect(text).toContain(expected);
+    }
+    // The marker glyphs and labels are native nodes, not rasterized SVG text.
+    expect(byKind(fake.node, "text").some((n) => n.content === "◆")).toBe(true);
+    expect(byKind(fake.node, "text").some((n) => n.content === "○")).toBe(true);
   });
 
-  it("escapes labels in generated timeline SVG", () => {
-    const { svg } = timelineToSvg(
-      { type: "timeline", style: "horizontal", items: [{ kind: "event", label: "A < B & \"C\"", at: 1 }] } as any,
-      createGuiPalette("dark"),
-    );
-    expect(svg).toContain("A &lt; B &amp; &quot;C&quot;");
-    expect(svg).not.toContain("A < B");
+  it("shows axis ticks and keeps Latin labels in the native horizontal timeline too", () => {
+    const fake = render({ ...timeline, style: "horizontal" });
+    expect(fake.calls.image).toBe(0);
+    const text = textOf(fake.node);
+    expect(text).toContain("Launch");
+    expect(text).toContain("Build");
+    expect(text).toContain("10h");
+    expect(text).toContain("2");
+    expect(text).toContain("10");
   });
 });
 
@@ -378,13 +387,19 @@ describe("GUI SVG and math components", () => {
     expect(fake.svgImages.length).toBe(1);
     const normalized = fake.svgImages[0];
     expect(normalized).toContain("<svg");
-    expect(normalized).toContain("前");
+    // CJK labels are removed from the raster image and shown as native text below it.
+    expect(normalized).not.toContain("前");
+    expect(normalized).not.toContain("顶");
     expect(normalized).not.toContain("currentColor");
     expect(normalized).not.toContain("data-size");
     expect(normalized).toContain('fill="#3b82f6"');
     expect(normalized).toContain('fill-opacity="0.32"');
-    expect(normalized).toMatch(/font-size="[\d.]+"/);
     expect(normalized).toMatch(/stroke-width="[\d.]+"/);
+    const text = textOf(fake.node);
+    expect(text).toContain("Labels");
+    expect(text).toContain("前");
+    expect(text).toContain("顶");
+    expect(all(fake.node).some((n) => n.kind === "row" && n.props.label === "SVG labels")).toBe(true);
     const image = byKind(fake.node, "image")[0];
     expect(image.props.preview).toBe(true);
     expect(image.props.w).toBe("full");
@@ -513,10 +528,45 @@ describe("GUI plots", () => {
     expect(svg).toContain("stroke-dasharray");
     expect(svg).toContain("clipPath");
     expect(svg).toContain("<text");
-    expect(svg).toContain("p95");
-    expect(svg).toContain("load");
-    const legend = textOf(fake.node);
-    expect(legend).toContain("S1");
+    const text = textOf(fake.node);
+    expect(text).toContain("p95");
+    expect(text).toContain("load");
+    expect(text).toContain("S1");
+  });
+
+  it("moves CJK axis labels, references and annotations out of the SVG into native text", () => {
+    const fake = render({
+      type: "plot",
+      kind: "scatter",
+      xLabel: "负载",
+      yLabel: "延迟",
+      xRange: [0, 10],
+      yRange: [0, 10],
+      series: [{ name: "请求", points: [[2, 3], [5, 6]] }],
+      refs: [{ axis: "y", value: 7, label: "目标线", line: "dashed", color: "warning" }],
+      annotations: [{ x: 4, y: 8, text: "峰值" }],
+    });
+    expect(fake.calls.image).toBe(1);
+    const svg = fake.svgImages[0];
+    for (const cjk of ["负载", "延迟", "目标线", "峰值"]) {
+      expect(svg).not.toContain(cjk);
+    }
+    const text = textOf(fake.node);
+    expect(text).toContain("负载");
+    expect(text).toContain("延迟");
+    expect(text).toContain("y = 7 · 目标线");
+    expect(text).toContain("(4, 8) · 峰值");
+    // Latin reference labels stay inside the image where they can sit beside the line.
+    const latin = render({
+      type: "plot",
+      kind: "scatter",
+      xRange: [0, 10],
+      yRange: [0, 10],
+      series: [{ points: [[2, 3], [5, 6]] }],
+      refs: [{ axis: "y", value: 7, label: "SLO 7", line: "dashed", color: "warning" }],
+    });
+    expect(latin.svgImages[0]).toContain("SLO 7");
+    expect(textOf(latin.node)).not.toContain("y = 7");
   });
 
   it("renders log axes, histograms, steps, bin errors and box plots without native charts", () => {
@@ -564,7 +614,8 @@ describe("GUI plots", () => {
     expect(box.svgImages[0]).toContain("Box plot");
     expect(box.svgImages[0]).toContain("<rect");
     expect(box.svgImages[0]).toContain("<circle");
-    expect(box.svgImages[0]).toContain("ms");
+    expect(box.svgImages[0]).not.toContain("ms");
+    expect(textOf(box.node)).toContain("ms");
   });
 
   it("falls back to a readable native summary when SVG images are unavailable", () => {
@@ -632,7 +683,7 @@ describe("GUI SVG normalization", () => {
   it("resolves currentColor, size classes and hairlines into concrete SVG", () => {
     const palette = createGuiPalette("dark");
     const out = normalizeSvgForGui(
-      `<svg viewBox="0 0 64 42"><line x1="0" y1="0" x2="10" y2="10"/><text x="5" y="20" data-size="normal">Hi &amp; 前</text></svg>`,
+      `<svg viewBox="0 0 64 42"><line x1="0" y1="0" x2="10" y2="10"/><text x="5" y="20" data-size="normal">Hi &amp; A</text></svg>`,
       palette,
       "Probe",
     );
@@ -643,7 +694,7 @@ describe("GUI SVG normalization", () => {
     expect(out).not.toContain("currentColor");
     expect(out).toContain(`stroke="${palette.text}"`);
     expect(out).toContain(`fill="${palette.text}"`);
-    expect(out).toContain("Hi &amp; 前");
+    expect(out).toContain("Hi &amp; A");
     // scale = 720 / 64 = 11.25; normal text renders at 13.5px.
     const font = Number(/font-size="([\d.]+)"/.exec(out)?.[1]);
     expect(font * 11.25).toBeCloseTo(13.5, 2);
@@ -671,6 +722,21 @@ describe("GUI SVG normalization", () => {
     // stroke-width 2 renders at 2px after the outer scale.
     const line = /<line[^>]*stroke-width="([\d.]+)"/.exec(out)?.[1];
     expect(Number(line) * 7.2).toBeCloseTo(2, 1);
+  });
+
+  it("collects CJK text for native UI and omits it from the raster image", () => {
+    const palette = createGuiPalette("dark");
+    const collected: string[] = [];
+    const out = normalizeSvgForGui(
+      `<svg viewBox="0 0 100 50"><rect width="50" height="20" fill="none" stroke="accent"/><text x="5" y="15" data-size="normal">项目排期 · 天</text><text x="5" y="35" data-size="normal">Top</text></svg>`,
+      palette,
+      "Mixed",
+      collected,
+    );
+    expect(collected).toEqual(["项目排期 · 天"]);
+    expect(out).not.toContain("项目排期");
+    expect(out).toContain("Top");
+    expect(out).toContain("<rect");
   });
 
   it("preserves geometry and escapes text content", () => {

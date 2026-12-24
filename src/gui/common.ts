@@ -54,6 +54,15 @@ export function cleanText(text: string | undefined): string {
   return sanitizeText(text ?? "");
 }
 
+/**
+ * Desktop's SVG image rasterizer carries Latin/math/symbol fallback fonts but no
+ * CJK or emoji faces. Such text is moved to native UI text instead of turning into
+ * missing-glyph boxes or disappearing.
+ */
+export function hasUnsupportedSvgGlyphs(text: string): boolean {
+  return /[\u1100-\u11FF\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFFEF]|[\u{1F000}-\u{1FAFF}]/u.test(text);
+}
+
 export function valueWithUnit(value: number | null, unit = ""): string {
   return value === null || !Number.isFinite(value) ? "–" : `${formatValue(value)}${unit}`;
 }

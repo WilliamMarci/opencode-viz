@@ -1,10 +1,8 @@
-import { clamp, formatTick, formatValue, niceStep } from "../core/scale.ts";
+import { clamp, formatValue } from "../core/scale.ts";
 import type { ColorRole, TimelineItem, TimelineSpec } from "../core/types.ts";
 import { cleanText, seriesRole } from "./common.ts";
-import type { GuiKit, GuiNode, GuiPalette } from "./host.ts";
-import { svgImageNode } from "./images.ts";
+import type { GuiKit, GuiNode } from "./host.ts";
 import { nativeColor, resolveColor } from "./palette.ts";
-import { escapeXml, fmt, svgDocument, svgLine, svgText } from "./svg-util.ts";
 
 function itemValue(item: TimelineItem): number {
   return item.kind === "interval" ? (item.start as number) : (item.at as number);
@@ -23,28 +21,11 @@ function itemRole(item: TimelineItem, index: number): ColorRole {
   return seriesRole(index);
 }
 
-function ticksWithin(lo: number, hi: number, target: number): { values: number[]; step: number } {
-  if (!(hi > lo)) return { values: [lo], step: 1 };
-  const step = niceStep(hi - lo, Math.max(1, target));
-  const values: number[] = [];
-  const start = Math.ceil(lo / step - 1e-9);
-  const end = Math.floor(hi / step + 1e-9);
-  for (let i = start; i <= end; i++) {
-    const value = Number((i * step).toPrecision(12));
-    if (value >= lo - step * 1e-9 && value <= hi + step * 1e-9) values.push(Math.abs(value) < step * 1e-9 ? 0 : value);
-  }
-  if (values.length === 0) return { values: [lo, hi], step: (hi - lo) / 2 };
-  if (values.length === 1 && !(values[0] === lo && values[0] === hi)) {
-    return { values: [lo, ...values, hi], step: (hi - lo) / 2 };
-  }
-  return { values, step };
+function pct(value: number): `${number}%` {
+  return `${Math.max(0, Math.min(100, value)).toFixed(2)}%` as `${number}%`;
 }
 
-/** Generated SVG for the horizontal timeline style. */
-export function timelineToSvg(spec: TimelineSpec, palette: GuiPalette): { svg: string; aspect: number } {
-  const unit = spec.unit ?? "";
-  const width = 720;
-  const height = 36 + spec.items.length * 28 + 16;
+function domainOf(spec: TimelineSpec): [number, number] {
   let lo = Number.POSITIVE_INFINITY;
   let hi = Number.NEGATIVE_INFINITY;
   for (const item of spec.items) {
@@ -56,68 +37,114 @@ export function timelineToSvg(spec: TimelineSpec, palette: GuiPalette): { svg: s
     lo -= pad;
     hi += pad;
   }
-  const maxChars = Math.min(26, Math.max(...spec.items.map((item) => cleanText(item.label).length)));
-  const labelW = clamp(maxChars * 6.6 + 16, 96, 200);
-  const plotX = labelW;
-  const plotW = width - plotX - 28;
-  const top = 34;
-  const xOf = (value: number): number => plotX + ((value - lo) / (hi - lo)) * plotW;
-  const { values: tickValues, step } = ticksWithin(lo, hi, 5);
-  const body: string[] = [];
+  return [lo, hi];
+}
 
-  // Tick labels and vertical grid.
-  const seenTicks: number[] = [];
-  for (const value of tickValues) {
-    const x = xOf(value);
-    const label = formatTick(value, step);
-    const approx = label.length * 5.5;
-    const anchor = x - plotX < approx / 2 ? "start" : x > plotX + plotW - approx / 2 ? "end" : "middle";
-    if (seenTicks.some((seen) => Math.abs(seen - x) < 8)) continue;
-    seenTicks.push(x);
-    body.push(svgText(x, 16, label, { fill: palette.muted, size: 10, anchor }));
-    body.push(svgLine(x, top - 8, x, height - 12, palette.grid, 1, undefined, 0.55));
+function trackOf(item: TimelineItem, index: number, spec: TimelineSpec, kit: GuiKit, lo: number, hi: number): GuiNode {
+  const { ui, palette } = kit;
+  const span = hi - lo || 1;
+  const fraction = (value: number): number => clamp((value - lo) / span, 0, 1);
+  const role = itemRole(item, index);
+  const children: (GuiNode | false)[] = [];
+  if (item.kind === "interval") {
+    const left = fraction(item.start as number) * 100;
+    const width = Math.max(0.8, (fraction(item.end as number) - fraction(item.start as number)) * 100);
+    if (left > 0.01) children.push(ui.box({ w: pct(left), h: "full", shrink: false }));
+    children.push(
+      ui.box({
+        w: pct(Math.min(width, Math.max(0.8, 100 - left))),
+        h: 8,
+        fill: resolveColor(role, palette),
+        radius: 4,
+        shrink: false,
+        label: `${cleanText(item.label)}: ${timeText(item.start as number, spec.unit ?? "")}–${timeText(item.end as number, spec.unit ?? "")}`,
+      }),
+    );
+  } else {
+    // Centre the marker around its time position as closely as flow layout allows.
+    const left = Math.max(0, Math.min(96, fraction(item.at as number) * 100 - 1.5));
+    if (left > 0.01) children.push(ui.box({ w: pct(left), h: "full", shrink: false }));
+    const glyph = item.kind === "milestone" ? "◆" : item.hollow ? "○" : "●";
+    children.push(
+      ui.text(glyph, {
+        color: nativeColor(role, palette),
+        size: 13,
+        weight: item.kind === "milestone" ? "bold" : undefined,
+        mono: true,
+        noWrap: true,
+      }),
+    );
   }
+  return ui.box({ grow: 1, h: 22, justify: "start" }, [
+    ui.row(
+      { w: "full", h: "full", gap: 0, align: "center", wrap: false, fill: "surface-1", radius: 4 },
+      children,
+    ),
+  ]);
+}
 
-  spec.items.forEach((item, index) => {
-    const y = top + 14 + index * 28;
+function renderHorizontal(spec: TimelineSpec, kit: GuiKit): GuiNode {
+  const { ui, palette } = kit;
+  const unit = spec.unit ?? "";
+  const [lo, hi] = domainOf(spec);
+  const labelW = 112;
+  const valueW = 88;
+
+  // Native flow layout cannot place a centred tick label at an arbitrary
+  // percentage without fixed pixel widths; the scale endpoints align exactly
+  // with the track and avoid misleading tick positions.
+  const axis = ui.row({ w: "full", gap: 8, align: "center", wrap: false }, [
+    ui.box({ w: labelW, shrink: false }),
+    ui.box({ grow: 1 }, [
+      ui.row({ w: "full", gap: 4, align: "center", justify: "between", wrap: false }, [
+        ui.text(`${formatValue(lo)}`, {
+          color: nativeColor("muted", palette),
+          size: 10,
+          tabular: true,
+          noWrap: true,
+          selectable: true,
+        }),
+        ui.text(`${formatValue(hi)}${unit}`, {
+          color: nativeColor("muted", palette),
+          size: 10,
+          tabular: true,
+          noWrap: true,
+          selectable: true,
+        }),
+      ]),
+    ]),
+    ui.box({ w: valueW, shrink: false }),
+  ]);
+
+  const rows = spec.items.map((item, index) => {
     const role = itemRole(item, index);
-    const color = resolveColor(role, palette);
-    const label = cleanText(item.label);
-    const truncated = label.length > 30 ? `${label.slice(0, 29)}…` : label;
-    body.push(svgText(0, y, truncated, { fill: palette.text, size: 12, baseline: "central" }));
-
-    if (item.kind === "interval") {
-      const x1 = xOf(item.start as number);
-      const x2 = Math.max(x1 + 4, xOf(item.end as number));
-      body.push(
-        `<line x1="${fmt(x1)}" y1="${fmt(y)}" x2="${fmt(x2)}" y2="${fmt(y)}" stroke="${escapeXml(color)}" stroke-width="6" stroke-linecap="round" />`,
-      );
-      const range = `${timeText(item.start as number, unit)}–${timeText(item.end as number, unit)}`;
-      if (x2 + 8 + range.length * 5.5 <= width - 8) {
-        body.push(svgText(x2 + 8, y, range, { fill: palette.muted, size: 10, baseline: "central" }));
-      }
-    } else {
-      const x = xOf(item.at as number);
-      if (item.kind === "milestone") {
-        body.push(
-          `<path d="M ${fmt(x)} ${fmt(y - 6)} L ${fmt(x + 6)} ${fmt(y)} L ${fmt(x)} ${fmt(y + 6)} L ${fmt(x - 6)} ${fmt(y)} Z" fill="${escapeXml(color)}" />`,
-        );
-      } else {
-        body.push(
-          `<circle cx="${fmt(x)}" cy="${fmt(y)}" r="5" fill="${item.hollow ? "none" : escapeXml(color)}" stroke="${escapeXml(color)}" stroke-width="1.5" />`,
-        );
-      }
-      const at = timeText(item.at as number, unit);
-      const atWidth = at.length * 5.5;
-      if (x + 10 + atWidth <= width - 8) {
-        body.push(svgText(x + 10, y, at, { fill: palette.muted, size: 10, baseline: "central" }));
-      } else if (x - 10 - atWidth >= 0) {
-        body.push(svgText(x - 10, y, at, { fill: palette.muted, size: 10, anchor: "end", baseline: "central" }));
-      }
-    }
+    const valueText =
+      item.kind === "interval"
+        ? `${timeText(item.start as number, unit)}–${timeText(item.end as number, unit)}`
+        : timeText(item.at as number, unit);
+    return ui.row({ w: "full", gap: 8, align: "center", wrap: false }, [
+      ui.box({ w: labelW, shrink: false }, [
+        ui.text(cleanText(item.label), {
+          color: nativeColor("text", palette),
+          size: 12,
+          wrap: true,
+          selectable: true,
+        }),
+      ]),
+      trackOf(item, index, spec, kit, lo, hi),
+      ui.box({ w: valueW, shrink: false, align: "end" }, [
+        ui.text(valueText, {
+          color: nativeColor("muted", palette),
+          size: 11,
+          tabular: true,
+          noWrap: true,
+          selectable: true,
+        }),
+      ]),
+    ]);
   });
 
-  return { svg: svgDocument(width, height, body.join(""), "Timeline"), aspect: width / height };
+  return ui.col({ w: "full", gap: 8, role: "list", label: "Timeline" }, [axis, ...rows]);
 }
 
 function renderVerticalList(spec: TimelineSpec, kit: GuiKit): GuiNode {
@@ -173,12 +200,6 @@ function renderVerticalList(spec: TimelineSpec, kit: GuiKit): GuiNode {
 }
 
 export function renderTimeline(spec: TimelineSpec, kit: GuiKit): GuiNode {
-  if (spec.style === "horizontal") {
-    const { svg, aspect } = timelineToSvg(spec, kit.palette);
-    const image = svgImageNode(kit, svg, { aspect, label: "Timeline" });
-    if (image) return image;
-    // Without an SVG image service the native list still communicates every event.
-    return renderVerticalList(spec, kit);
-  }
+  if (spec.style === "horizontal") return renderHorizontal(spec, kit);
   return renderVerticalList(spec, kit);
 }
