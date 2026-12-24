@@ -124,6 +124,7 @@ pnpm dev -- --type waterfall --width 48 --plain
 ```
 
 - GUI 目录包含 `plugin.toml`（`id = "opencode-visualize"`、`contract = "1.22"`）和由 `pnpm build:gui` 生成的 `init.js`。桌面端只读取 `gui/` 内的文件，所以不要把源码直接放进运行时目录；改完 `src/gui/**` 后重新构建。
+- **版本要求：OpenCode Desktop 2.6.7 或更新。** 2.6.6 的 Desktop 还没有把通用 `AddCodeBlock` 接到 Markdown 围栏代码块的渲染路径（2.6.6 只有内置 `ui` fence 走 genui 特殊路径），所以在 2.6.6 中插件能加载、也能通过信任确认，但消息里的 `viz` 块仍会显示为原始 JSON。升级 Desktop 后无需改动插件或重新配置。
 - **同一 `viz` 块的差异化呈现**：
   - TUI 保留字符网格、Braille、覆盖率纹理和列宽重排；
   - Desktop 使用原生控件、可选择的文本、明暗主题 token、响应式布局和图片放大查看；
@@ -139,7 +140,7 @@ pnpm dev -- --type waterfall --width 48 --plain
   pnpm typecheck:gui    # 按 @opencode/plugin/gui-experimental 的 1.22/1.23 声明检查 src/gui/entry.ts
   ```
 
-- **验证状态**：`gui/init.js` 已在模拟 CommonJS 宿主中验证 `AddCodeBlock("viz")` 注册、Memo 版本、流式/错误回退、异步 `src` 加载和主题切换；原生组件、生成 SVG（散点/误差棒/直方图/箱线图/横向时间线）、SVG 归一化和明暗主题已在 OpenCode Desktop 2.6.6（`opencode-rune`）的插件宿主中通过槽位快照实测。Rune 内置 story 会话不会调用第三方 `AddCodeBlock` 渲染器，因此消息内代码块的端到端替换仍需在真实 Desktop 会话中确认。
+- **验证状态**：`gui/init.js` 已在模拟 CommonJS 宿主中验证 `AddCodeBlock("viz")` 注册、Memo 版本、流式/错误回退、异步 `src` 加载和主题切换；原生组件、生成 SVG（散点/误差棒/直方图/箱线图/横向时间线）、SVG 归一化和明暗主题已在 OpenCode Desktop 的插件宿主中通过快照实测。**完整打包产物已在 OpenCode Desktop 2.6.7（`opencode-rune 2.6.7`）的围栏代码块回调中实测**：用真实会话里的 `viz` 内容（四维超立方体 SVG 线稿）触发 `AddCodeBlock`，能正确显示图形与 caption。Desktop 2.6.6 不具备该通用代码块回调，升级到 2.6.7 后同一插件无需修改即可生效。
 
 ### 和 Mermaid 怎么分工
 
@@ -353,6 +354,6 @@ develop/         需求与后续规划
 - Matrix 的 `mini` 样式每平方格承载 2 列 × 2 行数据；列标签按列对列在上方，列数很多时会换行，极窄卡片下部分列会带提示地被裁掉。
 - `plot` 在显式 `xRange`/`yRange` 下对范围外的折线点直接跳过，不做线段裁剪；误差棒端点会夹在坐标范围内；这避免画出误导性的边界值，但曲线可能在边界处提前断开。
 - OpenCode 插件接口仍是较新的 V2 API；当前只针对已实测版本组合声明兼容性，升级 OpenCode 后先跑 `Chat` 冒烟会话。旧会话里选择的 `visualize` Agent 已改名为 `chat`，历史会话可能需要重新选择一次 Chat。
-- **Desktop GUI 限制**：OpenCode Desktop 的第三方 GUI 插件 API 仍标记为实验性（当前目标契约 1.22，2.6.7 类型为 1.23），升级 Desktop 后应先跑 `pnpm typecheck:gui` 并在真实会话验证。Desktop 插件运行时没有 WebAssembly，`ui.markdown` 不渲染 LaTeX，所以 `viz` 内 `math` 只能做 Unicode 近似（矩阵/多行对齐等复杂公式不如 TUI 的 utftex）；不拦截、也不改变宿主自身消息 Markdown 的公式。Desktop 的 SVG 图片栅格化器自带字体缺少 CJK 字形，SVG/复杂 Plot 内的中文文字可能显示为缺字方框，重要中文标签应放在原生组件标题/图例中或改用短拉丁文字。
+- **Desktop GUI 限制**：需要 **OpenCode Desktop 2.6.7+**；2.6.6 不会把普通围栏代码块交给第三方 `AddCodeBlock`，因此 `viz` 会保持原始 JSON。OpenCode Desktop 的第三方 GUI 插件 API 仍标记为实验性（当前目标契约 1.22，2.6.7 类型为 1.23；消息内代码块回调由 2.6.7 加入），升级 Desktop 后应先跑 `pnpm typecheck:gui` 并在真实会话验证。Desktop 插件运行时没有 WebAssembly，`ui.markdown` 不渲染 LaTeX，所以 `viz` 内 `math` 只能做 Unicode 近似（矩阵/多行对齐等复杂公式不如 TUI 的 utftex）；不拦截、也不改变宿主自身消息 Markdown 的公式。Desktop 的 SVG 图片栅格化器自带字体缺少 CJK 字形，SVG/复杂 Plot 内的中文文字可能显示为缺字方框，重要中文标签应放在原生组件标题/图例中或改用短拉丁文字。
 - GUI 的 `src` 导入缓存不监听工作区文件变更（同一会话内同路径只读一次）；仅支持工作区相对路径；没有导出/保存等写操作。Web/远程手机（wasm32）当前官方不加载第三方 GUI 插件，会回退显示原始 `viz` JSON，这是设计内的降级路径。
 - Textual 预览与 OpenCode 使用同一核心和字符布局，但字体渲染、换行细节与主题 token 的最终观感仍以真实 OpenCode TUI 为准。

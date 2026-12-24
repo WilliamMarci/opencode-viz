@@ -304,4 +304,6 @@ OpenCode Transcript
   - 纯模块单测覆盖各组件节点树、颜色映射、SVG 归一化、LaTeX→Unicode、异步 source 缓存、图像缓存与错误/降级；
   - 打包产物 `gui/init.js` 在模拟 CommonJS 宿主中验证 `AddCodeBlock("viz")` 注册、Memo、流式/错误、异步 `src`、主题重绘与 dispose 释放；检查导出、manifest、版本同步及 < 2 MiB；
   - 在 OpenCode Desktop 2.6.6（`opencode-rune`）插件宿主中通过 `composer.before` 槽位快照实测原生组件、生成 SVG（散点/误差棒/直方图/箱形/横向时间线）、SVG 归一化与明暗主题；
-  - 已知宿主限制：Rune 内置 story 会话不触发第三方 `AddCodeBlock` 渲染器，消息内代码块端到端替换需在真实 Desktop 会话再确认；宿主 SVG 图片栅格化器缺少 CJK 字形，SVG/复杂 Plot 内中文标签提示词建议改用短拉丁文字，界面原生文本不受限；GUI `src` 缓存不监听文件变更。
+  - 在 OpenCode Desktop 2.6.7（`opencode-rune 2.6.7`）中实测打包产物的围栏代码块回调：将真实会话的 `viz` 内容送入同一 `AddCodeBlock` 路径后正确显示 SVG 图形与 caption；
+  - 版本要求：**Desktop 2.6.7+**。2.6.6 的 Markdown `code_card` 路径不调用第三方 `AddCodeBlock`（仅内置 `ui` fence 经 genui 调用 `code_block`），因此插件在 2.6.6 中虽可加载并信任，但消息内 `viz` 块仍显示原始 JSON；升级到 2.6.7 后同一插件无需修改即可生效；
+  - 已知宿主限制：宿主 SVG 图片栅格化器缺少 CJK 字形，SVG/复杂 Plot 内中文标签提示词建议改用短拉丁文字，界面原生文本不受限；GUI `src` 缓存不监听文件变更。
