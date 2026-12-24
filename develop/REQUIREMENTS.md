@@ -280,3 +280,28 @@ OpenCode Transcript
 - 宽度变化、CJK 标签、空数据、负值、长标签和颜色禁用场景有明确且不误导的结果。
 - Textual 预览与 OpenCode 中显示来自同一核心，不出现两套独立图表实现。
 - 项目不依赖修改 OpenCode 源码。
+
+## 12. Desktop GUI 适配
+
+- 目标：同一个 `viz` 代码块及同一个解析模型，在 TUI 与 OpenCode Desktop 上按客户端能力原生呈现；DSL 不增加客户端字段，也不让模型为端选择画法。
+- 范围：TUI + OpenCode Desktop GUI。远程手机/独立 Web（wasm32）不纳入本阶段；当前官方 wasm32 构建不加载第三方 GUI 插件，回退为宿主的原始高亮 JSON 代码块。
+- 包结构：同一 npm 包导出 `.`（服务端 Chat Agent）、`./tui`（TUI 渲染器）、`./core` 与 `./gui-experimental` → `gui/plugin.toml`。`gui/` 包含 `plugin.toml`（`id = "opencode-visualize"`，`contract = "1.22"`，无 capability）与 esbuild 生成并提交的 `init.js`（CJS、ES2021，外部化 `@opencode/*`/`@rune/*`，单文件 < 2 MiB）。
+- 共享边界：GUI 只依赖核心解析/校验/比例尺/表达式与类型，不引用 Node、ANSI 或 TUI `CellBuffer` 渲染链；布局与绘制原语完全按客户端选择。
+- GUI 呈现策略：
+  - Composition / Bar / Matrix / 纵向 Timeline 使用原生 `UiNode` 布局与文本；
+  - Sparkline 及均匀采样的简单折线/函数使用宿主 `ui.chart`；
+  - 复杂 Plot（散点、误差棒、对数轴、直方图/阶梯/箱线图、参考线/标注、非均匀 X、混合类型）与横向 Timeline 生成自包含 SVG，经 `Images.FromSvg` + `ui.image` 渲染，支持放大预览；SVG 图像按内容缓存并在不再使用/插件销毁时释放；
+  - `svg` 组件先用严格子集校验，再归一化为具体 SVG（解析 `currentColor`/语义色/ANSI/hex、字号档位、细线线宽、箭头 marker、画家顺序），交给 `Images.FromSvg`；
+  - `math` 组件在 Desktop 用纯 JS LaTeX→Unicode 近似显示（Desktop 插件运行时无 WebAssembly，`ui.markdown` 不排版公式），保留独立颜色；TUI 继续使用内置 utftex；不改写宿主消息 Markdown 的公式。
+- 生命周期与降级：
+  - 流式期间 JSON 未完整或尚未通过校验时返回 `undefined`，保留宿主原生代码块；流式期间完整合法文档可提前渲染；
+  - 流结束后非法 DSL 显示原生错误卡（最多 6 条诊断 + 原始 JSON）；
+  - 渲染器自身异常返回 `undefined`，回退宿主代码块；
+  - `src` 导入只接受工作区相对 `.svg` 路径（绝对路径仅 TUI 支持）；GUI 用 `Workspace.ReadFileAsync` 异步读取、缓存、以信号触发 Memo 版本重绘，加载中保留原代码块，失败/越界/超大/非法 SVG 显示错误卡；
+  - Memo 版本包含代码内容、会话、流式状态、主题代次与重绘信号版本，主题切换会重绘。
+- 主题与颜色：语义角色优先映射 GUI 主题 token，并用 `Theme.Resolve` 解析为具体 SVG/数据色；数据色板与热力色阶按明暗主题提供，保持“热力图最大值 = 与背景对比最强”；`ansi:*` 映射到标准 16 色；hex 原样通过。
+- 测试与验收：
+  - 纯模块单测覆盖各组件节点树、颜色映射、SVG 归一化、LaTeX→Unicode、异步 source 缓存、图像缓存与错误/降级；
+  - 打包产物 `gui/init.js` 在模拟 CommonJS 宿主中验证 `AddCodeBlock("viz")` 注册、Memo、流式/错误、异步 `src`、主题重绘与 dispose 释放；检查导出、manifest、版本同步及 < 2 MiB；
+  - 在 OpenCode Desktop 2.6.6（`opencode-rune`）插件宿主中通过 `composer.before` 槽位快照实测原生组件、生成 SVG（散点/误差棒/直方图/箱形/横向时间线）、SVG 归一化与明暗主题；
+  - 已知宿主限制：Rune 内置 story 会话不触发第三方 `AddCodeBlock` 渲染器，消息内代码块端到端替换需在真实 Desktop 会话再确认；宿主 SVG 图片栅格化器缺少 CJK 字形，SVG/复杂 Plot 内中文标签提示词建议改用短拉丁文字，界面原生文本不受限；GUI `src` 缓存不监听文件变更。

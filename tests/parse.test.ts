@@ -262,7 +262,7 @@ describe("agent prompt examples", () => {
     ]) {
       expect(VISUALIZE_INSTRUCTIONS, feature).toContain(feature);
     }
-    for (const phrase of ["line art", "wireframe", "fill=\"none\"", "no highlight faces", "coloured strokes and native text labels", "Painter order", "stroke"]) {
+    for (const phrase of ["line art", "wireframe", "fill=\"none\"", "no highlight faces", "coloured strokes and native text labels", "Painter order", "stroke", "CJK"]) {
       expect(VISUALIZE_INSTRUCTIONS, phrase).toContain(phrase);
     }
     // The prompt must not encourage filled/highlight faces.

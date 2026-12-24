@@ -1,28 +1,32 @@
 {
   "name": "opencode-visualize",
   "version": "0.1.0",
-  "description": "Generative terminal-native visualizations for OpenCode messages",
+  "description": "Generative visualizations for OpenCode messages in the TUI and Desktop",
   "type": "module",
   "license": "MIT",
   "exports": {
     ".": "./src/index.ts",
     "./tui": "./src/tui.ts",
-    "./core": "./src/core/index.ts"
+    "./core": "./src/core/index.ts",
+    "./gui-experimental": "./gui/plugin.toml"
   },
   "files": [
     "src",
     "!src/preview",
+    "gui",
     "README.md"
   ],
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
+    "typecheck:gui": "tsc --noEmit -p tsconfig.gui.json",
+    "build:gui": "node scripts/build-gui.mjs",
     "preview:worker": "tsx src/preview/worker.ts",
     "preview": "PYTHONPATH=preview uv run --project preview python preview/app.py",
     "preview:smoke": "PYTHONPATH=preview uv run --project preview python preview/smoke_test.py",
     "dev": "tsx src/preview/cli.ts",
-    "check": "pnpm typecheck && pnpm test && pnpm preview:smoke"
+    "check": "pnpm typecheck && pnpm typecheck:gui && pnpm build:gui && pnpm test && pnpm preview:smoke"
   },
   "dependencies": {
     "@opencode/plugin": "^2.6.7",
@@ -36,6 +40,7 @@
     "@opentui/core": "0.9.19",
     "@opentui/solid": "0.9.19",
     "@types/node": "^26.6.12",
+    "esbuild": "^0.28.2",
     "solid-js": "^1.9.21",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2",

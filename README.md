@@ -1,12 +1,12 @@
 # opencode-visualize
 
-OpenCode V2 的终端原生生成式可视化插件：AI 在 Markdown 里写 `viz` 代码块，OpenCode 消息流把它直接渲染成 Unicode 图表；同一份 TypeScript 核心也驱动 Textual 样式预览台。
+OpenCode V2 的生成式可视化插件：AI 在 Markdown 里写 `viz` 代码块，**同一份 payload 由各客户端按自身能力原生渲染**——TUI 输出 Unicode 字符图形，OpenCode Desktop 输出原生 UI 组件；同一份 TypeScript 解析核心也驱动 Textual 样式预览台。
 
 默认样式已按试验反馈收敛：Composition / Bar 默认 `minimal`，Sparkline 默认 `classic`，Plot 默认 `frame`，Matrix 为 `solid` / `shades` / `mini`。预览台现有 9 个面板：5 类基础图表、Timeline、Waterfall、SVG 几何体（立方体/四棱锥/球体）与 SVG 工程示意（费曼图/光路/机械）。
 
 ## 当前状态
 
-- OpenCode 插件：服务端注册 **Chat** 主 Agent（id `chat`）；TUI 通过官方 `markdown.registerCodeBlockRenderer("viz", ...)` 在消息内渲染。
+- OpenCode 插件：一个包同时提供服务端、TUI 与 Desktop GUI 三部分。服务端注册 **Chat** 主 Agent（id `chat`）；TUI 通过官方 `markdown.registerCodeBlockRenderer("viz", ...)` 在消息内渲染；Desktop 通过 `./gui-experimental`（`gui/plugin.toml` + `gui/init.js`）的 `AddCodeBlock("viz")` 渲染同一份 `viz` 块。
   - Chat 的 `system` 提示词 = 通用 Chat 助手基础提示（按 DeepSeek Chat 的助手风格重写，已删除所有厂商/模型名称与模型专属规则）+ 我们的可视化的规则（含 Mermaid 使用提示）。
   - 因为用 `system` 覆盖默认基础提示，Chat 不再带 Build 的编码 Agent 基底；仍保留工具与默认权限，可用 Shell 取数/计算。
 - 渲染核心：
@@ -16,6 +16,11 @@ OpenCode V2 的终端原生生成式可视化插件：AI 在 Markdown 里写 `vi
   - Plot 扩展：水平/垂直误差棒（对称/非对称，可叠加在 line/scatter 上）、单行紧凑 Box Plot、ROOT 风格阶梯直方图、非等宽 Bin、多系列/多绘制类型叠加、线性/对数坐标轴、横纵参考线与文字标注。
   - Timeline：横向区间图（━ 区间、◆ 里程碑、●/○ 事件）与纵向时间线。
   - **SVG 字符渲染器**：`svg` 组件自动转换到终端字符——线条为 2×4 点阵 Braille（Bresenham 像素级、单像素细线、自动修正字符宽高比），填充为覆盖率纹理，文字保留终端字符并支持 Unicode 大小档位、前景色与背景色；复杂图可用 Shell 生成 `.svg` 文件后以 `src` 导入（相对项目路径或绝对路径，≤ 60000 字符）。
+- **Desktop GUI 渲染器**（`src/gui/**` → esbuild 打包为 `gui/init.js`，≤ 2 MiB，无特权 capability）：
+  - 同一份 `VizDocument` 在 Desktop 生成原生 `UiNode` 树：Composition / Bar / Matrix / 纵向 Timeline 使用原生布局与文本；Sparkline 及均匀采样的简单折线/函数用 `ui.chart`；复杂 Plot（散点、误差棒、对数轴、直方图/阶梯/箱线图、参考线/标注、非均匀 X）和横向 Timeline 生成自包含 SVG，再经 `Images.FromSvg` + `ui.image` 渲染；`svg` 组件先通过严格子集校验并归一化为具体 SVG（解析 `currentColor`/语义色、归一化线宽与字号、转换箭头 marker）后渲染并支持点开放大。
+  - Desktop 的 `src` 导入仅支持**工作区内相对 `.svg` 路径**，经 `Workspace.ReadFileAsync` 异步读取、缓存并触发重绘；绝对路径仅 TUI 支持，加载失败/越界/非法 SVG 显示原生错误卡。
+  - 流式未完成的 JSON 保持宿主代码块；结束后非法 DSL 显示原生错误卡（诊断路径 + 原始 JSON）；渲染异常回退宿主代码块。主题色经 `Theme.Resolve` + 数据色板解析，支持明暗主题与主题切换重绘。
+  - Desktop 插件运行时没有 WebAssembly，且 `ui.markdown` 不排版数学公式：`viz` 内的 `math` 组件用纯 JS LaTeX→Unicode 近似显示（保留独立颜色），不覆盖宿主消息 Markdown 的公式渲染；TUI 仍使用内置 utftex。
 - **Chat prompt 全英文并与实现对齐**：`CHAT_BASE_INSTRUCTIONS + VISUALIZE_INSTRUCTIONS` 全部为英文；包含数据/渲染分工、样式与 fill、Plot 扩展、Mermaid 优先、LaTeX `$$...$$` 自动渲染（不放 viz）、SVG 线稿/文件导入/显式配色/终端色，无模型或厂商名称。插件运行时（核心、解析、SVG/公式错误与回退文本）的中文提示也已全部改为英文；Textual 预览台的中文标签与示例数据仅用于本地开发（不随 npm 包发布）。
 - 已在真实 OpenCode 2.6.6 TUI（`--standalone` + DeepSeek）实测 Chat Agent：
   - 普通对话：以 “Chat / OpenCode 通用助手” 身份中文回复，不出现 DeepSeek 身份。
@@ -102,6 +107,39 @@ pnpm dev -- --type waterfall --width 48 --plain
 - `options.math: false` 可关闭 TUI 的 utftex 公式渲染，回到 OpenCode 原生数学渲染；行内 `$...$` 不拦截。
 - 内置渲染器无法加载或公式解析失败时回退显示原始 LaTeX（带提示），不会中断消息；仍可用 `OPENCODE_UTFTEX_BIN`（或 `UTFtex_BIN`）强制改用本机 `utftex` 二进制（此时恢复完整 CLI 行为，含 `-l` 行宽折行）。
 - 渲染核心仍复用 `CellBuffer`；Textual 预览台当前不模拟 Markdown 消息，因此公式在 OpenCode TUI 中验证。
+
+### OpenCode Desktop GUI
+
+`package.json` 通过以下导出把 GUI 部分交给 OpenCode Desktop；`opencode.json(c)` 的 `plugins` 条目无需分开配置，Desktop 会自动加载同一个包的 GUI 部分：
+
+```jsonc
+{
+  "exports": {
+    ".": "./src/index.ts",
+    "./tui": "./src/tui.ts",
+    "./core": "./src/core/index.ts",
+    "./gui-experimental": "./gui/plugin.toml"
+  }
+}
+```
+
+- GUI 目录包含 `plugin.toml`（`id = "opencode-visualize"`、`contract = "1.22"`）和由 `pnpm build:gui` 生成的 `init.js`。桌面端只读取 `gui/` 内的文件，所以不要把源码直接放进运行时目录；改完 `src/gui/**` 后重新构建。
+- **同一 `viz` 块的差异化呈现**：
+  - TUI 保留字符网格、Braille、覆盖率纹理和列宽重排；
+  - Desktop 使用原生控件、可选择的文本、明暗主题 token、响应式布局和图片放大查看；
+  - 没有 GUI 插件运行时的客户端（例如当前官方 wasm32 Web 端、未安装插件的客户端）继续显示宿主原生的高亮 JSON 代码块。
+- **组件映射**：Composition / Bar / Matrix / 纵向 Timeline 用原生布局；Sparkline 与简单均匀折线/函数用 `ui.chart`；复杂 Plot 和横向 Timeline 生成 SVG；`svg` 组件与导入的 `.svg` 经归一化后用 `Images.FromSvg` 渲染。SVG 的画家顺序、显式 `stroke` 颜色、`fill`、文字锚点/大小档位和 `currentColor` 都会被解析成 Desktop 栅格化器可读的具体属性。
+- **SVG `src` 导入**：Desktop 只允许工作区内相对 `.svg` 路径（`diagrams/arch.svg`），异步读取期间先保留原始代码块，完成后自动重绘；绝对路径、越界路径、超大文件与非法 SVG 给出原生错误卡。TUI 的相对/绝对路径行为保持不变。
+- **数学**：Desktop 不加载 WebAssembly，`ui.markdown` 也不排版 LaTeX，因此 `viz` 里的 `math` 组件会转成可选择的 Unicode 公式文本；常见符号、上下标、`\frac`、`\sqrt`、`\text`、`\mathbb` 等会转换，未知命令原样保留。宿主消息 Markdown 中的公式不在插件控制范围内。`math` / `mathColor` 仍是 TUI 选项。
+- **字体提示**：Desktop 的 SVG 图片栅格化器使用自带字体，可能缺少 CJK 字形；提示词因此建议 SVG 内文字、坐标轴标签/标注尽量使用短的拉丁字符，组件标题、图例和表格等原生 UI 文本不受此限制。
+- **构建与检查**：
+
+  ```bash
+  pnpm build:gui        # esbuild → gui/init.js（约 160 KiB，提交到仓库）
+  pnpm typecheck:gui    # 按 @opencode/plugin/gui-experimental 的 1.22/1.23 声明检查 src/gui/entry.ts
+  ```
+
+- **验证状态**：`gui/init.js` 已在模拟 CommonJS 宿主中验证 `AddCodeBlock("viz")` 注册、Memo 版本、流式/错误回退、异步 `src` 加载和主题切换；原生组件、生成 SVG（散点/误差棒/直方图/箱线图/横向时间线）、SVG 归一化和明暗主题已在 OpenCode Desktop 2.6.6（`opencode-rune`）的插件宿主中通过槽位快照实测。Rune 内置 story 会话不会调用第三方 `AddCodeBlock` 渲染器，因此消息内代码块的端到端替换仍需在真实 Desktop 会话中确认。
 
 ### 和 Mermaid 怎么分工
 
@@ -251,23 +289,21 @@ LLM
  ▼
 OpenCode Transcript
  ├── 原生 Renderer：显示普通代码块（流式期间 / 无插件 / 非法 JSON 回退）
- └── TUI Plugin（src/tui.ts）
-        │  registerCodeBlockRenderer("viz")
-        ▼
-     renderViz / Schema Parser
-        │
-        ▼
-     Component Registry（composition / bar / sparkline / plot / matrix / timeline / svg）
-        │
-        ├── Layout / Scale（linear / log）
-        ├── SVG 子集 → Braille 画布 / 纹理填充 / 终端文字
-        └── CellBuffer（字符、宽字符占位、语义/十六进制颜色、粗体/弱化）
-               │
-               ├── OpenTUI Adapter（src/adapters/opentui.ts → StyledText）
-               └── ANSI Adapter（src/ansi/ansi.ts → Textual 预览台）
+ ├── TUI Plugin（src/tui.ts）
+ │      │  registerCodeBlockRenderer("viz")
+ │      ▼
+ │   renderViz / Schema Parser（src/core/parse.ts）
+ │      │  VizDocument
+ │      ├── TUI：组件渲染 → SVG 子集 → Braille/纹理/文字 → CellBuffer
+ │      │        ├── OpenTUI Adapter（src/adapters/opentui.ts → StyledText）
+ │      │        └── ANSI Adapter（src/ansi/ansi.ts → Textual 预览台）
+ │      └── Desktop：src/gui/** → UiNode 树（原生布局 / ui.chart / 生成 SVG / Images.FromSvg）
+ └── Desktop GUI Plugin（gui/plugin.toml + gui/init.js → AddCodeBlock("viz")）
 ```
 
-- `src/core/`：纯 TypeScript，无 OpenCode/OpenTUI/Textual 依赖。语义颜色角色如 `series-0`、`heat-3`、`accent`，不写死颜色。
+- `src/core/`：纯 TypeScript，无 OpenCode/OpenTUI/Textual 依赖。语义颜色角色如 `series-0`、`heat-3`、`accent`，不写死颜色。TUI 与 GUI 共享解析/校验与数据模型，但各自决定布局与绘制原语。
+- `src/gui/`：Desktop 渲染器，不引入 Node/ANSI 模块。`host.ts` 是 `@opencode/ui` 的最小结构接口（便于在 Node 中测试）；`palette.ts` 把语义角色映射到主题 token 与数据色板；`plot-svg.ts`/`timeline.ts` 生成自包含 SVG；`svg-normalize.ts` 把终端向 SVG 子集归一化为桌面栅格化器可读的属性；`math-unicode.ts` 做无 WebAssembly 的 LaTeX→Unicode 转换；`sources.ts` 负责工作区 SVG 的异步缓存；`entry.ts` 是 `plugin.defineWindow` 入口并用 esbuild 打包到 `gui/init.js`。
+- `gui/`：发布用的 `plugin.toml` 与生成产物 `init.js`（不手工编辑）；`scripts/build-gui.mjs` 负责打包并检查 2 MiB 上限。
 - `src/ansi/`：三套预览调色板与 ANSI 输出；无颜色模式只保留粗体/弱化/字形。
 - `src/adapters/opencode-theme.ts`：把语义角色映射到 OpenCode 当前主题 token（`ResolvedTheme` 的 `hue`、`categorical`、`text.feedback`、`border` 等），缺失时回退到内置调色板。
 - `src/tui.ts`：自定义 `VizRenderable`（继承 OpenTUI `TextRenderable`），在 `onResize(width)` 中用真实布局宽度重新渲染。
@@ -281,24 +317,30 @@ OpenCode Transcript
 ## 开发与验证
 
 ```bash
-pnpm typecheck       # TypeScript 严格类型检查
-pnpm test            # Vitest：默认样式、fill、瀑布图、时间线、误差棒/箱线图/阶梯/对数/参考线、SVG 安全与渲染、ANSI、prompt 示例
+pnpm typecheck       # TypeScript 严格类型检查（核心、TUI、GUI 纯模块与测试）
+pnpm typecheck:gui   # GUI 入口按 @opencode/plugin/gui-experimental 声明检查
+pnpm build:gui       # 生成 gui/init.js（提交在仓库中）
+pnpm test            # Vitest：TUI 核心、prompt、GUI 节点树、SVG 归一化、LaTeX→Unicode、源码缓存与打包产物宿主加载
 pnpm preview:smoke   # Textual 无头冒烟：9 个面板、聚焦、宽度/配色/纯文本、快照、缩放、重载
-pnpm check           # 以上全部
+pnpm check           # 以上全部（含 build:gui）
 ```
 
 目录：
 
 ```text
-src/core/        解析、CellBuffer、比例尺、表达式、组件、文档渲染（含默认样式与 fill 解析）
+src/core/        解析、CellBuffer、比例尺、表达式、TUI 组件、文档渲染（含默认样式与 fill 解析）
 src/ansi/        调色板与 ANSI 适配
 src/adapters/    OpenTUI StyledText 与 OpenCode 主题映射
+src/gui/         Desktop GUI 纯渲染器（原生组件、SVG 生成/归一化、Unicode 数学、异步 src 缓存、入口）
+gui/             Desktop 插件 manifest 与打包产物 init.js
+scripts/         build-gui.mjs（esbuild 打包与大小检查）
 src/index.ts     服务端入口（Chat Agent，id chat）
 src/chat-prompt.ts  Chat 基础提示 + 可视化提示拼装
-src/tui.ts       TUI 入口（viz 代码块渲染）
+src/tui.ts       TUI 入口（viz 与 math 代码块渲染）
 src/preview/     fixtures、worker、CLI
 preview/         Textual App、Node worker 客户端、冒烟测试
-tests/           Vitest 测试
+tests/           Vitest 测试（含 tests/gui.test.ts 与 tests/gui-bundle.test.ts）
+tsconfig.gui.json GUI 入口独立类型检查配置
 develop/         需求与后续规划
 ```
 
@@ -311,5 +353,6 @@ develop/         需求与后续规划
 - Matrix 的 `mini` 样式每平方格承载 2 列 × 2 行数据；列标签按列对列在上方，列数很多时会换行，极窄卡片下部分列会带提示地被裁掉。
 - `plot` 在显式 `xRange`/`yRange` 下对范围外的折线点直接跳过，不做线段裁剪；误差棒端点会夹在坐标范围内；这避免画出误导性的边界值，但曲线可能在边界处提前断开。
 - OpenCode 插件接口仍是较新的 V2 API；当前只针对已实测版本组合声明兼容性，升级 OpenCode 后先跑 `Chat` 冒烟会话。旧会话里选择的 `visualize` Agent 已改名为 `chat`，历史会话可能需要重新选择一次 Chat。
-- 非 TUI 客户端（Desktop/Web）没有自定义渲染器，只显示原始 `viz` JSON，这是设计内的降级路径。
+- **Desktop GUI 限制**：OpenCode Desktop 的第三方 GUI 插件 API 仍标记为实验性（当前目标契约 1.22，2.6.7 类型为 1.23），升级 Desktop 后应先跑 `pnpm typecheck:gui` 并在真实会话验证。Desktop 插件运行时没有 WebAssembly，`ui.markdown` 不渲染 LaTeX，所以 `viz` 内 `math` 只能做 Unicode 近似（矩阵/多行对齐等复杂公式不如 TUI 的 utftex）；不拦截、也不改变宿主自身消息 Markdown 的公式。Desktop 的 SVG 图片栅格化器自带字体缺少 CJK 字形，SVG/复杂 Plot 内的中文文字可能显示为缺字方框，重要中文标签应放在原生组件标题/图例中或改用短拉丁文字。
+- GUI 的 `src` 导入缓存不监听工作区文件变更（同一会话内同路径只读一次）；仅支持工作区相对路径；没有导出/保存等写操作。Web/远程手机（wasm32）当前官方不加载第三方 GUI 插件，会回退显示原始 `viz` JSON，这是设计内的降级路径。
 - Textual 预览与 OpenCode 使用同一核心和字符布局，但字体渲染、换行细节与主题 token 的最终观感仍以真实 OpenCode TUI 为准。

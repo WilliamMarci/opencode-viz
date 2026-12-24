@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "target": "ES2021",
+    "lib": ["ES2023"],
+    "types": [],
+    "noEmit": true,
+    "skipLibCheck": true,
+    "paths": {
+      "@opencode/plugin": ["./node_modules/@opencode/plugin/gui-experimental/types/plugin.d.ts"],
+      "@opencode/ui": ["./node_modules/@opencode/plugin/gui-experimental/types/ui.d.ts"],
+      "@rune/ui": ["./node_modules/@opencode/plugin/gui-experimental/types/ui.d.ts"]
+    }
+  },
+  "files": ["node_modules/@opencode/plugin/gui-experimental/opencode.d.ts"],
+  "include": ["src/gui/entry.ts"]
+}

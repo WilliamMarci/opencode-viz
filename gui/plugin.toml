@@ -1,0 +1,6 @@
+#:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
+id = "opencode-visualize"
+name = "Visualize"
+version = "0.1.0"
+contract = "1.22"
+description = "Render viz blocks natively in OpenCode Desktop"
