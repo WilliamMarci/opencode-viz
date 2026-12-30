@@ -2,6 +2,19 @@
 
 仓库：<https://github.com/WilliamMarci/opencode-viz>
 
+## 一键安装 Prompt（复制给 OpenCode）
+
+> 将下面这段提示词直接发给 OpenCode，让它自动完成安装；如果目录或配置已存在，会先检查再合并，不会覆盖已有插件配置。
+
+```text
+请帮我安装 OpenCode 可视化插件 opencode-visualize：
+1. 如果 ~/.config/opencode/plugins/opencode-viz 不存在，执行 git clone https://github.com/WilliamMarci/opencode-viz.git ~/.config/opencode/plugins/opencode-viz；如果已存在，先检查是否有未提交改动，不要直接覆盖。
+2. 进入该目录执行 pnpm install；如果 gui/init.js 不存在或需要更新 GUI，再执行 pnpm build:gui。
+3. 检查 ~/.config/opencode/opencode.json（或 opencode.jsonc）的 plugins 数组，保留已有配置，在缺少时加入 "./plugins/opencode-viz"，并确保 JSON 合法。
+4. 执行 opencode reload；然后确认 Chat Agent（id: chat）以及 viz、plot、minisvg 三个 skill 已加载。
+5. 最后告诉我安装结果和任何需要注意的事项。
+```
+
 OpenCode V2 的生成式可视化插件：AI 在 Markdown 中输出普通的 `viz` 代码块，**同一份 payload 由各客户端按自身能力原生渲染**——TUI 输出 Unicode / Braille 字符图形，OpenCode Desktop 输出原生 UI 组件与自包含 SVG；同一份 TypeScript 解析核心也驱动本地 Textual 样式预览台。
 
 默认样式已针对“AI 只提供数据、渲染器负责好看”收敛：Composition / Bar 默认 `minimal`，Sparkline 默认 `classic`，Plot 默认 `frame`，Matrix 提供 `solid` / `shades` / `mini`。插件同时注册一个 **Chat** 主 Agent（`id: chat`），附带按需加载的 `viz` / `plot` / `minisvg` skill。
