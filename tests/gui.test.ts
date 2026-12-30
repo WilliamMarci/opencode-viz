@@ -5,7 +5,7 @@ import { createSvgImageCache } from "../src/gui/images.ts";
 import { createGuiPalette, nativeColor, readableInk, resolveColor, resolveRefColor } from "../src/gui/palette.ts";
 import { isReadableUnicodeMath, latexToUnicode } from "../src/gui/math-unicode.ts";
 import { normalizeSvgForGui } from "../src/gui/svg-normalize.ts";
-import { buildGuiErrorCard, renderGuiSource } from "../src/gui/render.ts";
+import { buildGuiDocument, buildGuiErrorCard, renderGuiSource } from "../src/gui/render.ts";
 import { createSvgSourceResolver, resolveDocSvgSources, validateGuiSvgPath } from "../src/gui/sources.ts";
 import { parseVizSource } from "../src/core/parse.ts";
 
@@ -33,7 +33,9 @@ interface FakeKitResult {
   calls: { chart: number; image: number; markdown: number };
 }
 
-function makeKit(options: { dark?: boolean; images?: boolean; imageForSvg?: (svg: string) => unknown } = {}): FakeKitResult {
+function makeKit(
+  options: { dark?: boolean; images?: boolean; imageForSvg?: (svg: string) => unknown; copySvgPath?: (src: string) => void } = {},
+): FakeKitResult {
   const palette = createGuiPalette(options.dark === false ? "light" : "dark");
   const svgImages: string[] = [];
   const calls = { chart: 0, image: 0, markdown: 0 };
@@ -59,6 +61,8 @@ function makeKit(options: { dark?: boolean; images?: boolean; imageForSvg?: (svg
       calls.image++;
       return node("image", props) as unknown as GuiNode;
     },
+    icon: (name, props) => node("icon", { ...(props ?? {}), name }) as unknown as GuiNode,
+    iconButton: (props) => node("iconButton", props ?? {}) as unknown as GuiNode,
     code: (props) => node("code", props) as unknown as GuiNode,
     markdown: (props) => {
       calls.markdown++;
@@ -66,7 +70,7 @@ function makeKit(options: { dark?: boolean; images?: boolean; imageForSvg?: (svg
     },
     divider: (props) => node("divider", props ?? {}) as unknown as GuiNode,
   };
-  return { kit: { ui, palette, imageForSvg }, palette, svgImages, calls };
+  return { kit: { ui, palette, imageForSvg, copySvgPath: options.copySvgPath }, palette, svgImages, calls };
 }
 
 function asFake(node: GuiNode | null | undefined): FakeNode {
@@ -120,15 +124,18 @@ describe("GUI palette", () => {
     expect(nativeColor("text", palette)).toBe("text-base");
     expect(nativeColor("danger", palette)).toBe("status-danger");
     expect(nativeColor("series-2", palette)).toBe(palette["series-2"]);
-    expect(resolveColor("ansi:1", palette)).toBe("#cd0000");
-    expect(resolveColor("ansi:12", palette)).toBe("#5c5cff");
-    expect(resolveColor("ansi:red" as any, palette)).toBe("#cd0000");
-    expect(resolveColor("ansi:bright-blue" as any, palette)).toBe("#5c5cff");
+    expect(resolveColor("ansi:1", palette)).toBe("#f7768e");
+    expect(resolveColor("ansi:12", palette)).toBe("#8ab4ff");
+    expect(resolveColor("ansi:red" as any, palette)).toBe("#f7768e");
+    expect(resolveColor("ansi:bright-blue" as any, palette)).toBe("#8ab4ff");
     expect(resolveColor("#abc", palette)).toBe("#aabbcc");
     expect(resolveColor("#ABCDEF", palette)).toBe("#abcdef");
     expect(resolveColor("accent", palette)).toBe(palette.accent);
     expect(resolveRefColor("blue", palette)).toBe(palette["series-0"]);
-    expect(resolveRefColor("ansi:2", palette)).toBe("#00cd00");
+    expect(resolveRefColor("ansi:2", palette)).toBe("#9ece6a");
+    const light = createGuiPalette("light");
+    expect(resolveColor("ansi:1", light)).toBe("#dc2626");
+    expect(resolveColor("ansi:6", light)).toBe("#0891b2");
   });
 
   it("applies theme-resolved colours only when they are valid hex values", () => {
@@ -298,6 +305,10 @@ describe("GUI matrix", () => {
     expect(cells[3].props.fill).toBe(fake.palette["heat-7"]);
     expect(cells[2].props.fill).toBe("surface-1");
     expect(textOf(fake.node)).toContain("10ms");
+    // Heatmap typography follows the readable size hierarchy: row labels 14, values 13, headers/legend 12.
+    expect(byKind(fake.node, "text").find((t) => t.content === "A")?.props.size).toBe(14);
+    expect(byKind(fake.node, "text").find((t) => t.content === "1ms")?.props.size).toBe(13);
+    expect(byKind(fake.node, "text").find((t) => t.content === "X")?.props.size).toBe(12);
     const swatches = byKind(fake.node, "box").filter((b) => b.props.key?.startsWith?.("heat-"));
     expect(swatches.map((b) => b.props.key)).toEqual(["heat-4", "heat-5", "heat-6", "heat-7"]);
   });
@@ -406,6 +417,33 @@ describe("GUI SVG and math components", () => {
     expect(image.props.label).toContain("Cube");
     const wrapper = all(fake.node).find((n) => n.kind === "box" && typeof n.props.aspect === "number");
     expect(wrapper?.props.aspect).toBeCloseTo(64 / 42, 5);
+  });
+
+  it("shows a top-right copy-path icon button for imported SVG files", async () => {
+    const resolver = createSvgSourceResolver({ read: async () => ({ text: CUBE_SVG }), onChange: () => {} });
+    const parsed = parseVizSource(JSON.stringify({ type: "svg", title: "Imported", src: ".opencode/viz/cube.svg" }));
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    resolveDocSvgSources(parsed.doc, resolver, "/work");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const resolved = resolveDocSvgSources(parsed.doc, resolver, "/work");
+    const copied: string[] = [];
+    const fake = makeKit({ copySvgPath: (src) => copied.push(src) });
+    const node = buildGuiDocument(resolved.doc, fake.kit) as unknown as FakeNode;
+    const button = byKind(node, "box").find((b) => b.props.key === "copy-svg-path");
+    expect(button).toBeTruthy();
+    expect(button!.props.role).toBe("button");
+    expect(button!.props.label).toBe("Copy path");
+    expect(button!.props.help).toContain(".opencode/viz/cube.svg");
+    expect(button!.props.pin).toEqual({ top: 8, right: 8 });
+    expect(button!.props.fill).toBe("surface-2");
+    expect(button!.props.hover).toBe("surface-hover");
+    expect(button!.props.press).toBe("surface-press");
+    expect(button!.props.cursor).toBe("pointer");
+    expect(byKind(node, "icon")[0]?.props.name).toBe("copy");
+    expect(byKind(node, "box").some((b) => b.props.hoverGroup === true)).toBe(true);
+    button!.props.onPress({});
+    expect(copied).toEqual([".opencode/viz/cube.svg"]);
   });
 
   it("shows a warning when an unresolved SVG src reaches the pure renderer", () => {
@@ -618,6 +656,115 @@ describe("GUI plots", () => {
     expect(textOf(box.node)).toContain("ms");
   });
 
+  it("renders a vertical bar chart with per-label colours, texture opacity and adaptive bar widths", () => {
+    const make = (n: number) =>
+      render({
+        type: "plot",
+        kind: "bar",
+        labels: Array.from({ length: n }, (_, i) => `L${i + 1}`),
+        colors: Array.from({ length: n }, (_, i) => (i === 0 ? "blue" : i === 1 ? "green" : "amber")),
+        textures: Array.from({ length: n }, (_, i) => (i === 0 ? "solid" : i === 1 ? "shaded" : "soft")),
+        series: [{ name: "Score", values: Array.from({ length: n }, (_, i) => (i + 1) * 5) }],
+      });
+    const few = make(3);
+    expect(few.calls.image).toBe(1);
+    const svg = few.svgImages[0];
+    expect(svg).toContain("Bar chart: Score");
+    expect(svg).toContain(`fill="${few.palette["series-0"]}" fill-opacity="0.9"`);
+    expect(svg).toContain(`fill="${few.palette["series-1"]}" fill-opacity="0.66"`);
+    expect(svg).toContain(`fill="${few.palette["series-2"]}" fill-opacity="0.46"`);
+    const barWidths = (text: string): number[] =>
+      [...text.matchAll(/<rect[^>]*width="([0-9.]+)"[^>]*fill-opacity/g)].map((m) => Number(m[1]));
+    const fewWidths = barWidths(svg);
+    expect(fewWidths.length).toBe(3);
+    expect(new Set(fewWidths).size).toBe(1);
+    const many = make(12);
+    const manyWidths = barWidths(many.svgImages[0]);
+    expect(manyWidths.length).toBe(12);
+    expect(manyWidths[0]).toBeLessThan(fewWidths[0]);
+    expect(textOf(few.node)).toContain("Score");
+    // Values are drawn at the top of each bar as SVG text.
+    const values = [...few.svgImages[0].matchAll(/<text[^>]*>([0-9.]+)<\/text>/g)].map((m) => m[1]);
+    expect(values).toEqual(expect.arrayContaining(["5", "10", "15"]));
+    // Values are on by default and can be hidden with showValues: false.
+    const hidden = render({
+      type: "plot",
+      kind: "bar",
+      labels: ["A", "B", "C"],
+      showValues: false,
+      series: [{ name: "Score", values: [7, 13, 17] }],
+    });
+    const hiddenValues = [...hidden.svgImages[0].matchAll(/<text[^>]*>([0-9.]+)<\/text>/g)].map((m) => m[1]);
+    expect(hiddenValues).not.toEqual(expect.arrayContaining(["7", "13", "17"]));
+    // Hover tooltips still expose values even when showValues is off.
+    expect(all(hidden.node).some((n) => n.props.help === "A · Score 7")).toBe(true);
+  });
+
+  it("places CJK bar labels under their own bars as aligned native text", () => {
+    const fake = render({
+      type: "plot",
+      kind: "bar",
+      labels: ["苹果", "香蕉"],
+      colors: ["blue", "amber"],
+      series: [{ name: "销量", values: [12, 30] }],
+    });
+    expect(fake.calls.image).toBe(1);
+    const svg = fake.svgImages[0];
+    expect(svg).not.toContain("苹果");
+    expect(svg).not.toContain("香蕉");
+    const text = textOf(fake.node);
+    expect(text).toContain("苹果");
+    expect(text).toContain("香蕉");
+    expect(text).not.toContain("1. 苹果");
+    expect(svg).toContain(">12</text>");
+    expect(svg).toContain(">30</text>");
+    expect(text).not.toContain("12");
+    expect(text).not.toContain("30");
+    expect(text).toContain("销量");
+    const tooltips = all(fake.node)
+      .filter((n) => n.kind === "box" && typeof n.props.help === "string")
+      .map((n) => n.props.help);
+    expect(tooltips).toEqual(["苹果 · 销量 12", "香蕉 · 销量 30"]);
+    const labels = byKind(fake.node, "box").find((n) => n.props.label === "Bar labels");
+    expect(labels).toBeTruthy();
+    const row = byKind(labels!, "row")[0];
+    const spacers = byKind(row, "box").filter((n) => n.children.length === 0);
+    expect(spacers.length).toBe(2);
+    expect(String(spacers[0].props.w)).toMatch(/%$/);
+    expect(String(spacers[1].props.w)).toMatch(/%$/);
+    // Two spacers plus two equal-width label cells.
+    expect(byKind(row, "box").length).toBe(4);
+  });
+
+  it("centres bar labels under their slots and tilts or stacks long labels", () => {
+    const labels = [
+      "很长的中文分类",
+      "非常非常长的中文分类",
+      "Extremely Long Category Name",
+      "A", "B", "C", "D", "E", "F", "G", "H", "I",
+    ];
+    const fake = render({
+      type: "plot",
+      kind: "bar",
+      labels,
+      series: [{ name: "值", values: labels.map((_, i) => i + 1) }],
+    });
+    const nodes = all(fake.node);
+    const group = nodes.find((n) => n.props.label === "Bar labels");
+    expect(group).toBeTruthy();
+    const cells = all(group).flatMap((n) => (n.kind === "box" && n.props.pt !== undefined ? [n] : []));
+    expect(cells.length).toBe(12);
+    for (const cell of cells) expect(cell.props.justify).toBe("center");
+    // 8 CJK chars fit tilted, 10 CJK chars are stacked upright.
+    expect(nodes.some((n) => n.props.rotate === -35)).toBe(true);
+    expect(nodes.some((n) => n.props.rotate === -90)).toBe(true);
+    const stacked = nodes.filter((n) => n.kind === "text" && n.content === "非");
+    expect(stacked.length).toBeGreaterThanOrEqual(1);
+    expect(nodes.some((n) => n.kind === "text" && n.content === "非常非常长的中文分类")).toBe(false);
+    const raw = fake.svgImages[0];
+    expect(raw).not.toContain("很长的中文分类");
+  });
+
   it("falls back to a readable native summary when SVG images are unavailable", () => {
     const fake = render(
       {
@@ -687,20 +834,32 @@ describe("GUI SVG normalization", () => {
       palette,
       "Probe",
     );
-    expect(out).toContain('width="720"');
-    expect(out).toContain('viewBox="0 0 720 472.5"');
+    expect(out).toContain('width="560"');
+    expect(out).toContain('viewBox="0 0 560 367.5"');
     expect(out).toContain("<title>Probe</title>");
     expect(out).toContain('aria-label="Probe"');
     expect(out).not.toContain("currentColor");
     expect(out).toContain(`stroke="${palette.text}"`);
     expect(out).toContain(`fill="${palette.text}"`);
     expect(out).toContain("Hi &amp; A");
-    // scale = 720 / 64 = 11.25; normal text renders at 13.5px.
+    // scale = 560 / 64 = 8.75; normal text renders at 16px.
     const font = Number(/font-size="([\d.]+)"/.exec(out)?.[1]);
-    expect(font * 11.25).toBeCloseTo(13.5, 2);
+    expect(font * 8.75).toBeCloseTo(16, 1);
     const stroke = Number(/stroke-width="([\d.]+)"/.exec(out)?.[1]);
-    expect(stroke * 11.25).toBeCloseTo(1, 1);
-    expect(out).toContain('transform="translate(0 0) scale(11.25)"');
+    expect(stroke * 8.75).toBeCloseTo(1, 1);
+    expect(out).toContain('transform="translate(0 0) scale(8.75)"');
+  });
+
+  it("resolves SVG xmlns and percentage rect geometry for Desktop rasterization", () => {
+    const palette = createGuiPalette("dark");
+    const out = normalizeSvgForGui(
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><rect width="100%" height="100%" rx="10%" fill="accent"/></svg>`,
+      palette,
+    );
+    expect(out).toContain('width="100"');
+    expect(out).toContain('height="50"');
+    expect(out).toContain('rx="10"');
+    expect(out).not.toContain('width="100%"');
   });
 
   it("resolves role, ANSI and named colours, keeps transforms and creates arrow markers", () => {
@@ -712,7 +871,7 @@ describe("GUI SVG normalization", () => {
     expect(out).toContain('transform="matrix(1 0 0 1 10 5)"');
     expect(out).toContain(`fill="${palette.accent}"`);
     expect(out).toContain('fill="#ef4444"');
-    expect(out).toContain('stroke="#cd0000"');
+    expect(out).toContain('stroke="#f7768e"');
     expect(out).toContain("<defs>");
     expect(out).toContain("marker-end=\"url(#viz-arrow-end-0)\"");
     expect(out).not.toContain("url(#arrow)");
@@ -721,7 +880,7 @@ describe("GUI SVG normalization", () => {
     expect(sizes[1]).toBeGreaterThan(sizes[0]);
     // stroke-width 2 renders at 2px after the outer scale.
     const line = /<line[^>]*stroke-width="([\d.]+)"/.exec(out)?.[1];
-    expect(Number(line) * 7.2).toBeCloseTo(2, 1);
+    expect(Number(line) * 5.6).toBeCloseTo(2, 1);
   });
 
   it("collects CJK text for native UI and omits it from the raster image", () => {
@@ -752,6 +911,21 @@ describe("GUI SVG normalization", () => {
     expect(out).toContain("stroke-dasharray=");
     expect(out).toContain(`fill="${palette.warning}"`);
     expect(out).toContain("x &lt; y &amp; z");
+  });
+
+  it("scales dashes with the viewBox and resets solid strokes to stroke-dasharray none", () => {
+    const palette = createGuiPalette("dark");
+    const out = normalizeSvgForGui(
+      `<svg viewBox="0 0 100 50"><circle cx="20" cy="20" r="10" fill="none" stroke="ansi:cyan" stroke-dasharray="2 1"/><line x1="0" y1="40" x2="100" y2="40" stroke="accent"/><polyline points="0,0 10,10" fill="none" stroke="warning"/></svg>`,
+      palette,
+    );
+    expect(out).toContain('stroke-dasharray="2 1"');
+    const line = /<line[^>]*>/.exec(out)?.[0] ?? "";
+    expect(line).toContain('stroke-dasharray="none"');
+    expect(line).toContain('marker-end="none"');
+    const polyline = /<polyline[^>]*>/.exec(out)?.[0] ?? "";
+    expect(polyline).toContain('stroke-dasharray="none"');
+    expect(polyline).toContain('stroke-linecap="round"');
   });
 });
 
@@ -910,6 +1084,7 @@ describe("GUI SVG source resolution", () => {
     if (svgItem.type === "svg") {
       expect(svgItem.svg).toBe(svg);
       expect(svgItem.src).toBeUndefined();
+      expect(svgItem.sourcePath).toBe("pic.svg");
     }
     expect(parsed.doc.items[0].type === "svg" && parsed.doc.items[0].src).toBe("pic.svg");
     // The resolved document renders as an SVG image.

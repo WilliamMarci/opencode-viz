@@ -1,4 +1,5 @@
 import { parseSvg, type SvgElement } from "../core/svg/parse.ts";
+import { svgSizeClass, type SvgSizeClass as SizeClass } from "../core/svg/size.ts";
 import { normalizeAnsiToken, normalizeHex } from "../core/types.ts";
 import { hasUnsupportedSvgGlyphs } from "./common.ts";
 import type { GuiPalette } from "./host.ts";
@@ -6,11 +7,11 @@ import { ANSI_HEX } from "./palette.ts";
 import { escapeXml, fmt } from "./svg-util.ts";
 
 type Matrix = [number, number, number, number, number, number];
-type SizeClass = "small" | "normal" | "large" | "huge";
+
 
 const IDENTITY: Matrix = [1, 0, 0, 1, 0, 0];
-const TARGET_WIDTH = 720;
-const SIZE_PX: Record<SizeClass, number> = { small: 11, normal: 13.5, large: 17, huge: 22 };
+const TARGET_WIDTH = 560;
+const SIZE_PX: Record<SizeClass, number> = { small: 13, normal: 16, large: 20, huge: 25 };
 
 function multiply(m: Matrix, n: Matrix): Matrix {
   return [
@@ -97,7 +98,10 @@ function resolveSvgPaint(value: string | undefined, palette: GuiPalette): string
   if (v === "currentcolor") return palette.text;
   if (v.startsWith("#")) return normalizeHex(v) ?? palette.muted;
   const ansi = normalizeAnsiToken(v);
-  if (ansi) return ANSI_HEX[Number(ansi.slice(5))] ?? palette.text;
+  if (ansi) {
+    const index = Number(ansi.slice(5));
+    return palette[`ansi:${index}`] ?? ANSI_HEX[index] ?? palette.text;
+  }
   if (NAMED_COLORS[v]) return NAMED_COLORS[v];
   const rgb = /^rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)$/.exec(v);
   if (rgb) {
@@ -247,6 +251,7 @@ export function normalizeSvgForGui(
 ): string {
   const doc = parseSvg(svg);
   const [vbX, vbY, vbW, vbH] = doc.viewBox;
+  const sizeRef = Math.min(vbW, vbH);
   const scale = TARGET_WIDTH / vbW;
   const targetH = vbH * scale;
   const root: Ctx = {
@@ -257,7 +262,7 @@ export function normalizeSvgForGui(
     opacity: 1,
     fillOpacity: 1,
     strokeOpacity: 1,
-    fontSize: Math.max(1, vbH * 0.09),
+    fontSize: Math.max(1, sizeRef * 0.09),
     fontWeight: "normal",
     anchor: "start",
     arrowEnd: false,
@@ -293,9 +298,7 @@ export function normalizeSvgForGui(
         return;
       }
       const fill = resolveSvgPaint(ctx.fill !== "none" ? ctx.fill : "currentcolor", palette) ?? palette.text;
-      const ratio = ctx.fontSize / vbH;
-      const sizeClass: SizeClass =
-        ctx.sizeClass ?? (ratio <= 0.065 ? "small" : ratio <= 0.13 ? "normal" : ratio <= 0.22 ? "large" : "huge");
+      const sizeClass: SizeClass = ctx.sizeClass ?? svgSizeClass(ctx.fontSize / sizeRef);
       const x = numberAttr(el.attrs, "x");
       const y = numberAttr(el.attrs, "y");
       const attrs = attrString([
@@ -305,10 +308,10 @@ export function normalizeSvgForGui(
       const styles = attrString([
         ["fill", fill],
         ["font-size", fmt(SIZE_PX[sizeClass] / scale)],
-        ["font-weight", ctx.fontWeight === "bold" ? "bold" : undefined],
+        ["font-weight", ctx.fontWeight === "bold" ? "bold" : "normal"],
         ["text-anchor", ctx.anchor],
-        ["opacity", ctx.opacity !== 1 ? fmt(ctx.opacity) : undefined],
-        ["fill-opacity", ctx.fillOpacity !== 1 ? fmt(ctx.fillOpacity) : undefined],
+        ["opacity", fmt(ctx.opacity)],
+        ["fill-opacity", fmt(ctx.fillOpacity)],
       ]);
       parts.push(`<text${attrs}${matrixAttr(ctx.matrix)}${styles}>${escapeXml(raw)}</text>`);
       return;
@@ -319,34 +322,59 @@ export function normalizeSvgForGui(
     const style = parseStyleAttr(el.attrs.style);
     const styleOrAttr = (key: string): string | undefined => style[key] ?? el.attrs[key];
     const geometry = geometryKeys
-      .map((key): [string, string | undefined] => [key, el.attrs[key]])
+      .map((key): [string, string | undefined] => {
+        const raw = el.attrs[key];
+        if (raw !== undefined && el.tag === "rect") {
+          const trimmed = raw.trim();
+          if (trimmed.endsWith("%")) {
+            const n = Number(trimmed.slice(0, -1));
+            if (Number.isFinite(n)) {
+              const reference = ["y", "height", "ry"].includes(key) ? vbH : vbW;
+              return [key, fmt((n / 100) * reference)];
+            }
+          }
+        }
+        return [key, raw];
+      })
       .filter(([, value]) => value !== undefined) as [string, string][];
     const fill = resolveSvgPaint(ctx.fill, palette) ?? "none";
     const stroke = resolveSvgPaint(ctx.stroke, palette);
     const strokeWidth = Math.max(0.9, Math.min(6, ctx.strokeWidth));
+    const matrixScale = Math.sqrt(Math.abs(ctx.matrix[0] * ctx.matrix[3] - ctx.matrix[1] * ctx.matrix[2])) || 1;
+    const dashScreenScale = scale * matrixScale;
     const dash =
       ctx.dash && ctx.dash.length > 0
-        ? ctx.dash.map((value) => fmt(Math.max(1.5, Math.min(18, value * 1.5)) / scale)).join(" ")
-        : undefined;
+        ? ctx.dash
+            .map((value) => fmt(Math.max(1.5, Math.min(18, value * dashScreenScale)) / dashScreenScale))
+            .join(" ")
+        : "none";
     const attrs: [string, string | undefined][] = [...geometry];
-    if (styleOrAttr("fill-rule")) attrs.push(["fill-rule", styleOrAttr("fill-rule")]);
+    attrs.push(["fill-rule", styleOrAttr("fill-rule") ?? "nonzero"]);
     attrs.push(["fill", fill]);
+    attrs.push(["fill-opacity", fmt(ctx.fillOpacity)]);
+    attrs.push(["opacity", fmt(ctx.opacity)]);
     if (stroke) {
       attrs.push(["stroke", stroke]);
       attrs.push(["stroke-width", fmt(strokeWidth / scale)]);
       attrs.push(["stroke-linecap", "round"]);
       attrs.push(["stroke-linejoin", "round"]);
-      if (dash) attrs.push(["stroke-dasharray", dash]);
+      // Always spell out the dash pattern: Desktop's rasterizer carries stroke
+      // state across siblings, so omitting "none" turns solid lines dotted after
+      // an earlier dashed element.
+      attrs.push(["stroke-dasharray", dash]);
+      attrs.push(["stroke-opacity", fmt(ctx.strokeOpacity)]);
       if (["line", "polyline", "path", "polygon"].includes(el.tag)) {
-        if (ctx.arrowEnd) attrs.push(["marker-end", `url(#${markerFor(stroke, "end")})`]);
-        if (ctx.arrowStart) attrs.push(["marker-start", `url(#${markerFor(stroke, "start")})`]);
+        attrs.push(["marker-end", ctx.arrowEnd ? `url(#${markerFor(stroke, "end")})` : "none"]);
+        attrs.push(["marker-start", ctx.arrowStart ? `url(#${markerFor(stroke, "start")})` : "none"]);
       }
     } else {
       attrs.push(["stroke", "none"]);
+      attrs.push(["stroke-opacity", "1"]);
+      if (["line", "polyline", "path", "polygon"].includes(el.tag)) {
+        attrs.push(["marker-end", "none"]);
+        attrs.push(["marker-start", "none"]);
+      }
     }
-    if (ctx.opacity !== 1) attrs.push(["opacity", fmt(ctx.opacity)]);
-    if (fill !== "none" && ctx.fillOpacity !== 1) attrs.push(["fill-opacity", fmt(ctx.fillOpacity)]);
-    if (stroke && ctx.strokeOpacity !== 1) attrs.push(["stroke-opacity", fmt(ctx.strokeOpacity)]);
     parts.push(`<${el.tag}${attrString(attrs)}${matrixAttr(ctx.matrix)} />`);
   };
 
@@ -367,6 +395,6 @@ export function normalizeSvgForGui(
   const outer = `translate(${fmt(-vbX * scale)} ${fmt(-vbY * scale)}) scale(${fmt(scale)})`;
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="${TARGET_WIDTH}" height="${fmt(targetH)}" viewBox="0 0 ${TARGET_WIDTH} ${fmt(targetH)}" role="img"${label ? ` aria-label="${escapeXml(label)}"` : ""}>` +
-    `${title}${defsBlock}<g transform="${outer}">${parts.join("")}</g></svg>`
+    `${title}${defsBlock}<g transform="${outer}" fill="none" stroke="none" stroke-dasharray="none">${parts.join("")}</g></svg>`
   );
 }

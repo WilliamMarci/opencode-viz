@@ -1,9 +1,12 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { styleKey } from "../src/core/buffer.ts";
 import { renderViz, renderVizValue, wrapText } from "../src/core/render.ts";
 import { textWidth } from "../src/core/width.ts";
 import { GALLERY, SHOWCASE_DOC, specFor } from "../src/preview/fixtures.ts";
 import { VISUALIZE_INSTRUCTIONS } from "../src/agent-prompt.ts";
+
+const VIZ_SKILL_CONTENT = readFileSync(new URL("../src/skills/viz/SKILL.md", import.meta.url), "utf8");
 
 function plain(doc: unknown, width: number): string {
   const result = renderVizValue(doc, { width });
@@ -514,6 +517,142 @@ describe("plot", () => {
     expect(output).toMatch(/\b[0-9]+ ┤/);
   });
 
+  it("draws vertical categorical bars with per-label colours/textures and width that adapts", () => {
+    const doc = {
+      type: "plot",
+      kind: "bar",
+      title: "Scores",
+      labels: ["A", "B", "C"],
+      colors: ["blue", "green", "amber"],
+      textures: ["solid", "shaded", "soft"],
+      series: [{ name: "score", values: [10, 20, 30] }],
+    };
+    const result = renderVizValue(doc, { width: 60 });
+    expect(result.ok).toBe(true);
+    const text = result.buffer.text();
+    expect(text).toContain("Scores");
+    expect(text).toContain("A");
+    expect(text).toContain("B");
+    expect(text).toContain("C");
+    expect(text).toContain("█");
+    expect(text).toContain("▓");
+    expect(text).toContain("▒");
+    // The shaded bar uses the green series role; the soft bar uses amber.
+    const styled = new Map<string, string | undefined>();
+    for (let y = 0; y < result.buffer.height; y++) {
+      for (let x = 0; x < result.buffer.width; x++) {
+        const cell = result.buffer.get(x, y);
+        if (cell && (cell.ch === "▓" || cell.ch === "▒")) styled.set(cell.ch, cell.style.fg);
+      }
+    }
+    expect(styled.get("▓")).toBe("series-1");
+    expect(styled.get("▒")).toBe("series-2");
+
+    // Values sit on the row immediately below category labels, coloured like their bars.
+    const plainLines = result.buffer.text().split("\n");
+    const labelLine = plainLines.findIndex((line) => /\bA\b/.test(line) && /\bB\b/.test(line) && /\bC\b/.test(line));
+    expect(labelLine).toBeGreaterThanOrEqual(0);
+    expect(plainLines[labelLine + 1]).toMatch(/10\s+20\s+30/);
+    const valueTokens = new Map<string, string | undefined>();
+    for (let y = 0; y < result.buffer.height; y++) {
+      for (const span of result.buffer.spans(y)) {
+        if (span.style.fg && span.style.fg.startsWith("series-")) {
+          for (const value of ["10", "20", "30"]) {
+            if (span.text.includes(value)) valueTokens.set(value, span.style.fg);
+          }
+        }
+      }
+    }
+    expect(valueTokens.get("10")).toBe("series-0");
+    expect(valueTokens.get("20")).toBe("series-1");
+    expect(valueTokens.get("30")).toBe("series-2");
+
+    // showValues: false omits the value row.
+    const hidden = renderVizValue({ ...doc, showValues: false }, { width: 60 });
+    expect(hidden.ok).toBe(true);
+    if (hidden.ok) {
+      const hiddenLines = hidden.buffer.text().split("\n");
+      const hiddenLabelLine = hiddenLines.findIndex((line) => /\bA\b/.test(line) && /\bB\b/.test(line) && /\bC\b/.test(line));
+      expect(hiddenLines[hiddenLabelLine + 1] ?? "").not.toMatch(/10\s+20\s+30/);
+    }
+
+    const widestRun = (width: number): number => {
+      const lines = plain(doc, width).split("\n");
+      let best = 0;
+      for (const line of lines) {
+        const matches = line.match(/█+/g) ?? [];
+        for (const run of matches) best = Math.max(best, [...run].length);
+      }
+      return best;
+    };
+    expect(widestRun(64)).toBeGreaterThan(widestRun(34));
+  });
+
+  it("keeps TUI plot-bar groups equally spaced when cells do not divide evenly", () => {
+    const doc = {
+      type: "plot",
+      kind: "bar",
+      labels: Array.from({ length: 10 }, (_, i) => `L${i + 1}`),
+      height: 10,
+      series: [
+        { name: "M", values: Array.from({ length: 10 }, () => 5) },
+        { name: "F", values: Array.from({ length: 10 }, () => 4) },
+      ],
+    };
+    const result = renderVizValue(doc, { width: 128 });
+    expect(result.ok).toBe(true);
+    let runs: Array<{ start: number; width: number; fg: string }> = [];
+    for (let y = 0; y < result.buffer.height && runs.length < 20; y++) {
+      const cells: Array<{ x: number; fg: string }> = [];
+      for (let x = 0; x < result.buffer.width; x++) {
+        const cell = result.buffer.get(x, y);
+        if (cell && cell.style.fg && cell.style.fg.startsWith("series-") && cell.ch !== " ") {
+          cells.push({ x, fg: cell.style.fg });
+        }
+      }
+      const rowRuns: typeof runs = [];
+      for (let i = 0; i < cells.length; i++) {
+        if (i > 0 && cells[i].x === cells[i - 1].x + 1) {
+          rowRuns[rowRuns.length - 1].width += 1;
+        } else {
+          rowRuns.push({ start: cells[i].x, width: 1, fg: cells[i].fg });
+        }
+      }
+      if (rowRuns.length === 20) runs = rowRuns;
+    }
+    expect(runs).toHaveLength(20);
+    expect(new Set(runs.map((run) => run.width)).size).toBe(1);
+    const starts = runs.filter((run, i) => i % 2 === 0).map((run) => run.start);
+    const gaps = starts.slice(1).map((start, i) => start - starts[i]);
+    expect(new Set(gaps).size).toBe(1);
+  });
+
+  it("keeps TUI plot-bar horizontal grid rows equally spaced", () => {
+    const result = renderVizValue(
+      {
+        type: "plot",
+        kind: "bar",
+        labels: ["A", "B"],
+        height: 12,
+        series: [{ values: [7.48, 7.03] }],
+      },
+      { width: 50 },
+    );
+    expect(result.ok).toBe(true);
+    const gridRows: number[] = [];
+    for (let y = 0; y < result.buffer.height; y++) {
+      let dots = 0;
+      for (let x = 0; x < result.buffer.width; x++) {
+        const cell = result.buffer.get(x, y);
+        if (cell?.ch === "·") dots++;
+      }
+      if (dots >= 8) gridRows.push(y);
+    }
+    expect(gridRows.length).toBeGreaterThanOrEqual(3);
+    const gaps = gridRows.slice(1).map((row, index) => row - gridRows[index]);
+    expect(new Set(gaps).size).toBe(1);
+  });
+
   it("requires explicit ranges for function plots and falls back cleanly when they are absent", () => {
     const result = renderVizValue({ type: "plot", kind: "function", expr: "sin(x)" }, { width: 44 });
     expect(result.ok).toBe(false);
@@ -750,11 +889,14 @@ describe("helpers", () => {
     expect(lines.join("")).toBe("一二三四五六七八");
   });
 
-  it("parses every code block from the prompt as valid viz input", () => {
-    const blocks = [...VISUALIZE_INSTRUCTIONS.matchAll(/```json\n([\s\S]*?)```/g)].map((m) => m[1]);
-    for (const block of blocks) {
-      const result = renderViz(block, { width: 60 });
-      expect(result.ok, result.errors.map((e) => `${e.path}: ${e.message}`).join("; ") + "\n" + block).toBe(true);
+  it("parses every code block from the resident prompt and viz skill as valid viz input", () => {
+    for (const text of [VISUALIZE_INSTRUCTIONS, VIZ_SKILL_CONTENT]) {
+      const blocks = [...text.matchAll(/```json\n([\s\S]*?)```/g)].map((m) => m[1]);
+      expect(blocks.length).toBeGreaterThanOrEqual(2);
+      for (const block of blocks) {
+        const result = renderViz(block, { width: 60 });
+        expect(result.ok, result.errors.map((e) => `${e.path}: ${e.message}`).join("; ") + "\n" + block).toBe(true);
+      }
     }
   });
 });

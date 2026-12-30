@@ -68,20 +68,14 @@ export function svgAspect(svg: string, fallback = 4 / 3): number {
 export function svgImageNode(
   kit: GuiKit,
   svg: string,
-  options: { aspect: number; label: string; preview?: boolean },
+  options: { aspect: number; label: string; preview?: boolean; overlay?: GuiNode },
 ): GuiNode | null {
   const image = kit.imageForSvg?.(svg);
   if (image === null || image === undefined) return null;
   const { ui, palette } = kit;
   const label = options.label;
-  return ui.box(
-    {
-      w: "full",
-      aspect: options.aspect > 0 ? options.aspect : 4 / 3,
-      fill: "surface-1",
-      radius: 8,
-      pad: 4,
-    },
+  const scene = ui.box(
+    { w: "full", aspect: options.aspect > 0 ? options.aspect : 4 / 3 },
     [
       ui.image({
         image,
@@ -93,6 +87,8 @@ export function svgImageNode(
         radius: 4,
         placeholder: palette.surface,
       }),
+      ...(options.overlay ? [options.overlay] : []),
     ],
   );
+  return ui.box({ w: "full", fill: "surface-1", radius: 8, pad: 4 }, [scene]);
 }

@@ -31,6 +31,7 @@ import {
   type MatrixSpec,
   type MatrixStyle,
   type PlotAnnotation,
+  type PlotBarColor,
   type PlotKind,
   type PlotScale,
   type PlotSeries,
@@ -541,11 +542,109 @@ function parseBoxStats(value: unknown, path: string, c: Collector): BoxStats | u
   return { ...nums, outliers } as BoxStats;
 }
 
+
+function parsePlotBarColorValue(raw: unknown): PlotBarColor | "auto" | undefined {
+  if (typeof raw !== "string") return undefined;
+  const value = raw.trim();
+  if (!value) return undefined;
+  if (value === "auto") return "auto";
+  const ansi = normalizeAnsiToken(value.toLowerCase());
+  if (ansi) return ansi;
+  const hex = normalizeHex(value);
+  if (hex) return hex as PlotBarColor;
+  if ((REF_COLORS as readonly string[]).includes(value)) return value as RefColor;
+  return undefined;
+}
+
+function parsePlotBarColors(
+  raw: unknown,
+  key: string,
+  count: number,
+  path: string,
+  c: Collector,
+): (PlotBarColor | undefined)[] | undefined {
+  if (raw === undefined) return undefined;
+  const p = `${path}.${key}`;
+  const parseOne = (value: unknown, vp: string): { ok: true; value?: PlotBarColor } | { ok: false } => {
+    const parsed = parsePlotBarColorValue(value);
+    if (parsed === undefined) {
+      c.add(vp, `Color must be one of ${REF_COLORS.join(" / ")}, ansi:*, #rrggbb, or auto`);
+      return { ok: false };
+    }
+    return { ok: true, value: parsed === "auto" ? undefined : parsed };
+  };
+  if (typeof raw === "string") {
+    const one = parseOne(raw, p);
+    if (!one.ok) return undefined;
+    return Array.from({ length: count }, () => one.value);
+  }
+  if (!Array.isArray(raw)) {
+    c.add(p, `${key} must be a color name or an array of ${count} colors`);
+    return undefined;
+  }
+  if (raw.length !== count) {
+    c.add(p, `${key} array length must equal labels length (${count})`);
+    return undefined;
+  }
+  const out: (PlotBarColor | undefined)[] = [];
+  let ok = true;
+  raw.forEach((entry, i) => {
+    const one = parseOne(entry, `${p}[${i}]`);
+    if (!one.ok) ok = false;
+    else out.push(one.value);
+  });
+  return ok && out.length === count ? out : undefined;
+}
+
+function parsePlotBarTextures(
+  raw: unknown,
+  key: string,
+  count: number,
+  path: string,
+  c: Collector,
+): (FillTexture | undefined)[] | undefined {
+  if (raw === undefined) return undefined;
+  const p = `${path}.${key}`;
+  const parseOne = (value: unknown, vp: string): FillTexture | undefined => {
+    if (typeof value === "string" && (FILL_TEXTURES as readonly string[]).includes(value)) return value as FillTexture;
+    c.add(vp, `texture must be one of ${FILL_TEXTURES.join(" / ")}`);
+    return undefined;
+  };
+  if (typeof raw === "string") {
+    const one = parseOne(raw, p);
+    if (one === undefined) return undefined;
+    return Array.from({ length: count }, () => one);
+  }
+  if (!Array.isArray(raw)) {
+    c.add(p, `${key} must be a texture name or an array of ${count} textures`);
+    return undefined;
+  }
+  if (raw.length !== count) {
+    c.add(p, `${key} array length must equal labels length (${count})`);
+    return undefined;
+  }
+  const out: (FillTexture | undefined)[] = [];
+  let ok = true;
+  raw.forEach((entry, i) => {
+    const one = parseOne(entry, `${p}[${i}]`);
+    if (one === undefined) ok = false;
+    else out.push(one);
+  });
+  return ok && out.length === count ? out : undefined;
+}
+
 function parsePlot(raw: Rec, path: string, c: Collector): PlotSpec | null {
   const style = c.style<PlotStyle>(raw, path, PLOT_STYLES, "frame");
   const kindRaw = raw.kind ?? "line";
-  if (kindRaw !== "line" && kindRaw !== "scatter" && kindRaw !== "function" && kindRaw !== "histogram" && kindRaw !== "box") {
-    c.add(`${path}.kind`, "kind must be line / scatter / function / histogram / box");
+  if (
+    kindRaw !== "line" &&
+    kindRaw !== "scatter" &&
+    kindRaw !== "function" &&
+    kindRaw !== "histogram" &&
+    kindRaw !== "box" &&
+    kindRaw !== "bar"
+  ) {
+    c.add(`${path}.kind`, "kind must be line / scatter / function / histogram / box / bar");
     return null;
   }
   const kind = kindRaw as PlotKind;
@@ -572,8 +671,122 @@ function parsePlot(raw: Rec, path: string, c: Collector): PlotSpec | null {
   let expr: string | undefined;
   let anyHistogram = false;
   let anyPoint = false;
+  let labels: string[] | undefined;
+  let barColors: (PlotBarColor | undefined)[] | undefined;
+  let barTextures: (FillTexture | undefined)[] | undefined;
+  if (kind !== "bar") {
+    if (raw.labels !== undefined) c.add(`${path}.labels`, "Only bar plots accept labels");
+    if (raw.colors !== undefined) c.add(`${path}.colors`, "Only bar plots accept colors");
+    if (raw.textures !== undefined) c.add(`${path}.textures`, "Only bar plots accept textures");
+    if (raw.showValues !== undefined) c.add(`${path}.showValues`, "Only bar plots accept showValues");
+  }
 
-  if (kind === "function") {
+  if (kind === "bar") {
+    if (raw.expr !== undefined) {
+      c.add(`${path}.expr`, "Bar plots use labels and series values instead of expr");
+      return null;
+    }
+    if (raw.bins !== undefined) {
+      c.add(`${path}.bins`, "Bar plots do not accept bins");
+      return null;
+    }
+    if (xRange !== undefined) {
+      c.add(`${path}.xRange`, "Bar plots use category labels and do not accept xRange");
+      return null;
+    }
+    if (xScale !== "linear") {
+      c.add(`${path}.xScale`, "Bar plots use a linear category axis; xScale must be linear");
+      return null;
+    }
+    if (yScale !== "linear") {
+      c.add(`${path}.yScale`, "Bar plots require yScale to be linear");
+      return null;
+    }
+    const labelsRaw = raw.labels;
+    if (!Array.isArray(labelsRaw) || labelsRaw.length < 1 || labelsRaw.length > 40) {
+      c.add(`${path}.labels`, "Bar plots require labels: an array of 1–40 strings");
+      return null;
+    }
+    const parsedLabels: string[] = [];
+    labelsRaw.forEach((label, i) => {
+      if (typeof label !== "string") c.add(`${path}.labels[${i}]`, "Must be a string");
+      else if (label.length > 60) c.add(`${path}.labels[${i}]`, "String too long (max 60 characters)");
+      else parsedLabels.push(label);
+    });
+    if (parsedLabels.length !== labelsRaw.length) return null;
+    labels = parsedLabels;
+    barColors = parsePlotBarColors(raw.colors, "colors", parsedLabels.length, path, c);
+    if (raw.colors !== undefined && !barColors) return null;
+    barTextures = parsePlotBarTextures(raw.textures, "textures", parsedLabels.length, path, c);
+    if (raw.textures !== undefined && !barTextures) return null;
+
+    const seriesRaw = raw.series;
+    if (!Array.isArray(seriesRaw) || seriesRaw.length < 1 || seriesRaw.length > 6) {
+      c.add(`${path}.series`, "Bar plots require series: an array of 1–6 items");
+      return null;
+    }
+    let ok = true;
+    seriesRaw.forEach((entry, si) => {
+      const p = `${path}.series[${si}]`;
+      if (!isRecord(entry)) {
+        c.add(p, "Must be a {name?, values, colors?, textures?} object");
+        ok = false;
+        return;
+      }
+      if (entry.kind !== undefined && entry.kind !== "bar") {
+        c.add(`${p}.kind`, "Bar plots do not support per-series kind overrides");
+        ok = false;
+        return;
+      }
+      if (entry.points !== undefined || entry.xerr !== undefined || entry.yerr !== undefined) {
+        c.add(p, "Bar series use values, not points / xerr / yerr");
+        ok = false;
+        return;
+      }
+      if (entry.edges !== undefined || entry.binErrors !== undefined || entry.step !== undefined || entry.marker !== undefined) {
+        c.add(p, "Bar series use values / colors / textures only");
+        ok = false;
+        return;
+      }
+      const name = c.string(entry, "name", p, false, 40);
+      const valuesRaw = entry.values;
+      if (!Array.isArray(valuesRaw) || valuesRaw.length !== parsedLabels.length) {
+        c.add(`${p}.values`, `values length must equal labels length (${parsedLabels.length})`);
+        ok = false;
+        return;
+      }
+      const values: (number | null)[] = [];
+      valuesRaw.forEach((value, vi) => {
+        if (value === null || isFiniteNumber(value)) values.push(value);
+        else c.add(`${p}.values[${vi}]`, "Must be a finite number or null");
+      });
+      if (values.length !== valuesRaw.length) {
+        ok = false;
+        return;
+      }
+      const seriesColors = parsePlotBarColors(entry.colors, "colors", parsedLabels.length, p, c);
+      if (entry.colors !== undefined && !seriesColors) {
+        ok = false;
+        return;
+      }
+      const seriesTextures = parsePlotBarTextures(entry.textures, "textures", parsedLabels.length, p, c);
+      if (entry.textures !== undefined && !seriesTextures) {
+        ok = false;
+        return;
+      }
+      series.push({
+        name,
+        kind: "bar",
+        points: [],
+        values: [],
+        step: false,
+        barValues: values,
+        barColors: seriesColors,
+        barTextures: seriesTextures,
+      });
+    });
+    if (!ok || series.length !== seriesRaw.length) return null;
+  } else if (kind === "function") {
     expr = c.string(raw, "expr", path, true, 200);
     if (expr === undefined) return null;
     if (raw.series !== undefined) {
@@ -928,6 +1141,10 @@ function parsePlot(raw: Rec, path: string, c: Collector): PlotSpec | null {
     annotations,
     height: heightRaw as number,
     showLegend: c.boolean(raw, "showLegend", path, true),
+    showValues: c.boolean(raw, "showValues", path, true),
+    labels,
+    barColors,
+    barTextures,
   };
 }
 
@@ -999,7 +1216,7 @@ function parseMatrix(raw: Rec, path: string, c: Collector): MatrixSpec | null {
     rows,
     cols,
     values,
-    showValues: c.boolean(raw, "showValues", path, false),
+    showValues: c.boolean(raw, "showValues", path, true),
     min,
     max,
     unit: c.string(raw, "unit", path, false, 16),

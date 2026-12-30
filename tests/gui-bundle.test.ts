@@ -301,7 +301,7 @@ describe("packaged GUI plugin", () => {
     expect(h.decoded[0]).toContain("<svg");
     expect(h.decoded[0]).toContain("<rect");
     expect(h.decoded[0]).toContain('fill="#123456"');
-    expect(h.decoded[0]).toContain('width="720"');
+    expect(h.decoded[0]).toContain('width="560"');
     expect(h.calls.image).toBe(1);
     // The decoded image is cached, so a second render does not decode again.
     const again = h.render(doc, { sessionId: "s1" });

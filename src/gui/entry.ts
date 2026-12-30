@@ -14,6 +14,13 @@ const half = plugin.defineWindow((ctx) => {
   const Workspace = ctx.GetService("Workspace");
   const Sessions = ctx.GetService("Sessions");
   const Theme = ctx.GetService("Theme");
+  const System = (() => {
+    try {
+      return ctx.GetService("System");
+    } catch {
+      return undefined;
+    }
+  })();
   const changed = ctx.CreateSignal();
 
   const imageCache = createSvgImageCache({
@@ -49,35 +56,51 @@ const half = plugin.defineWindow((ctx) => {
     });
   }
 
-  function kitFor(view: GuiView): GuiKit {
+  function workspacePath(directory: string, relative: string): string {
+    const base = directory.replace(/[\\/]+$/, "");
+    const rel = relative.replace(/^\.\//, "");
+    if (!base) return rel;
+    if (/^([/\\]|[A-Za-z]:)/.test(rel)) return rel;
+    const sep = base.includes("\\") && !base.includes("/") ? "\\" : "/";
+    return `${base}${sep}${rel.replaceAll("/", sep)}`;
+  }
+
+  function kitFor(view: GuiView, sessionId?: string): GuiKit {
     const palette = paletteFor(view);
+    const directory = directoryFor(sessionId);
     return {
       ui: runtimeUi,
       palette,
       imageForSvg: (svg) => imageCache.imageForSvg(svg),
+      copySvgPath: System
+        ? (src) => {
+            System.CopyText(workspacePath(directory, src));
+          }
+        : undefined,
     };
   }
 
   function renderBlock(view: GuiView, props: { code: string; sessionId?: string; streaming?: boolean }): GuiNode | null | undefined {
     const source = props.code;
     if (!source.trim()) return undefined;
+    const kit = kitFor(view, props.sessionId);
 
     const parsed = parseVizSource(source);
     if (!parsed.ok) {
       // While a reply streams an incomplete/invalid document, keep the host's code block;
       // only surface diagnostics once the reply has finished.
       if (props.streaming) return undefined;
-      return buildGuiErrorCard(kitFor(view), source, parsed.errors);
+      return buildGuiErrorCard(kit, source, parsed.errors);
     }
 
     const resolved = resolveDocSvgSources(parsed.doc, sourceResolver, directoryFor(props.sessionId));
     if (resolved.errors.length > 0) {
       if (props.streaming) return undefined;
-      return buildGuiErrorCard(kitFor(view), source, resolved.errors);
+      return buildGuiErrorCard(kit, source, resolved.errors);
     }
     if (resolved.pending) return undefined;
 
-    return buildGuiDocument(resolved.doc, kitFor(view));
+    return buildGuiDocument(resolved.doc, kit);
   }
 
   ctx.AddCodeBlock({

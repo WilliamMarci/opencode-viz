@@ -5,7 +5,7 @@ import { cleanText, hasUnsupportedSvgGlyphs, legendNode, seriesRole, type GuiLeg
 import type { GuiKit, GuiNode } from "./host.ts";
 import { svgImageNode } from "./images.ts";
 import { nativeColor, resolveColor, resolveRefColor } from "./palette.ts";
-import { plotToSvg } from "./plot-svg.ts";
+import { plotToSvg, type BarHoverLayout, type BarLabelLayout } from "./plot-svg.ts";
 
 interface NativeLinePlan {
   series: { name?: string; values: number[]; color: string }[];
@@ -104,7 +104,7 @@ function plotLegendEntries(spec: PlotSpec): GuiLegendEntry[] {
     if (entry.kind === "scatter") {
       marker = entry.marker ?? SCATTER_MARKERS[scatterIndex % SCATTER_MARKERS.length];
       scatterIndex++;
-    } else if (entry.kind === "histogram") marker = "■";
+    } else if (entry.kind === "histogram" || entry.kind === "bar") marker = "■";
     else if (entry.kind === "box") marker = "◆";
     return {
       label: cleanText(entry.name ?? `Series ${index + 1}`),
@@ -138,6 +138,11 @@ function fallbackPlotSummary(spec: PlotSpec, kit: GuiKit): GuiNode {
       const lo = Math.min(...series.values);
       const hi = Math.max(...series.values);
       detail = `histogram · ${series.values.length} samples · ${formatValue(lo)}–${formatValue(hi)}${series.step ? " · step" : ""}`;
+    } else if (series.kind === "bar") {
+      const values = (series.barValues ?? []).filter((value): value is number => value !== null);
+      const lo = values.length > 0 ? Math.min(...values) : 0;
+      const hi = values.length > 0 ? Math.max(...values) : 0;
+      detail = `bar · ${values.length} categories · ${formatValue(lo)}–${formatValue(hi)}`;
     } else if (series.box) {
       const box = series.box;
       detail = `min ${formatValue(box.min)} · Q1 ${formatValue(box.q1)} · median ${formatValue(box.median)} · Q3 ${formatValue(box.q3)} · max ${formatValue(box.max)}`;
@@ -195,6 +200,165 @@ function nativePlotNotes(spec: PlotSpec, kit: GuiKit): GuiNode[] {
   return rows.length > 0 ? [ui.col({ w: "full", gap: 4, role: "group", label: "Chart notes" }, rows)] : [];
 }
 
+
+const CJK_GLYPH_RE = /[\u1100-\u11FF\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFFEF]/u;
+const BAR_LABEL_TILT = -35;
+
+type BarLabelMode = "horizontal" | "rotated" | "vertical-cjk" | "vertical-latin";
+
+interface BarLabelCellPlan {
+  mode: BarLabelMode;
+  label: string;
+  topPad: number;
+  height: number;
+}
+
+function barLabelUnits(text: string): number {
+  let units = 0;
+  for (const ch of Array.from(text)) {
+    if (/\s/.test(ch)) units += 3;
+    else if (CJK_GLYPH_RE.test(ch)) units += 11;
+    else units += 6;
+  }
+  return units;
+}
+
+function barLabelNativeWidth(text: string): number {
+  let width = 0;
+  for (const ch of Array.from(text)) {
+    if (/\s/.test(ch)) width += 4;
+    else if (CJK_GLYPH_RE.test(ch)) width += 15;
+    else width += 8;
+  }
+  return width;
+}
+
+function planBarLabel(label: string, slotUnits: number): BarLabelCellPlan {
+  const units = barLabelUnits(label);
+  const lineH = 16;
+  const fits = units <= Math.max(8, slotUnits - 4);
+  if (fits) return { mode: "horizontal", label, topPad: 4, height: 28 };
+  const veryLong = units > Math.max(32, slotUnits * 1.9 - 4);
+  const nativeW = barLabelNativeWidth(label);
+  if (veryLong && CJK_GLYPH_RE.test(label)) {
+    const chars = Array.from(label);
+    const topPad = 4;
+    return { mode: "vertical-cjk", label, topPad, height: topPad + chars.length * 13 + 8 };
+  }
+  const half = veryLong
+    ? nativeW / 2 + 2
+    : (nativeW * Math.sin((Math.abs(BAR_LABEL_TILT) * Math.PI) / 180)) / 2 + 2;
+  const topPad = Math.max(4, half - lineH / 2 + 2);
+  return {
+    mode: veryLong ? "vertical-latin" : "rotated",
+    label,
+    topPad,
+    height: topPad + lineH / 2 + half + 4,
+  };
+}
+
+function barLabelNode(plan: BarLabelCellPlan, kit: GuiKit): GuiNode {
+  const { ui, palette } = kit;
+  const color = nativeColor("text", palette);
+  const size = 11;
+  if (plan.mode === "vertical-cjk") {
+    const chars = Array.from(plan.label);
+    return ui.col({ gap: 0, align: "center" }, chars.map((ch) =>
+      ui.text(ch, { color, size, lineHeight: 13, textAlign: "center", noWrap: true, selectable: true }),
+    ));
+  }
+  const text = ui.text(plan.label, {
+    color,
+    size,
+    weight: "medium",
+    textAlign: "center",
+    noWrap: true,
+    selectable: true,
+  });
+  if (plan.mode === "horizontal") return text;
+  return ui.box(
+    { rotate: plan.mode === "vertical-latin" ? -90 : BAR_LABEL_TILT, origin: { x: 0.5, y: 0.5 }, align: "center", justify: "center" },
+    [text],
+  );
+}
+
+/**
+ * Native category labels aligned under each bar slot when the SVG rasterizer
+ * lacks the glyphs (CJK/emoji). Percentage spacers mirror the SVG plot area so
+ * each label stays centred beneath its own bar; long labels tilt, and very long
+ * labels go vertical (CJK stacked upright, Latin rotated 90°).
+ */
+function nativeBarLabels(spec: PlotSpec, kit: GuiKit, layout: BarLabelLayout | undefined): GuiNode | null {
+  if (spec.kind !== "bar" || !layout || layout.labels.length === 0) return null;
+  const { ui } = kit;
+  const n = layout.labels.length;
+  const plotPct = Math.max(1, 100 - layout.leftPct - layout.rightPct);
+  const plotUnits = 720 * (plotPct / 100);
+  const slotUnits = plotUnits / n;
+  const plans = layout.labels.map((label) => planBarLabel(cleanText(label), slotUnits));
+  const rowH = Math.max(28, ...plans.map((plan) => Math.ceil(plan.height)));
+  const cells = plans.map((plan) =>
+    ui.box(
+      {
+        w: `${100 / n}%`,
+        h: rowH,
+        shrink: false,
+        align: "start",
+        justify: "center",
+        pt: plan.topPad,
+      },
+      [barLabelNode(plan, kit)],
+    ),
+  );
+  return ui.box({ w: "full", px: 4, role: "group", label: "Bar labels" }, [
+    ui.row({ w: "full", gap: 0, align: "start" }, [
+      ui.box({ w: `${layout.leftPct}%`, shrink: false }),
+      ui.row({ w: `${plotPct}%`, gap: 0, align: "start" }, cells),
+      ui.box({ w: `${layout.rightPct}%`, shrink: false }),
+    ]),
+  ]);
+}
+
+/**
+ * Transparent native hitboxes over the bar chart body. Each column carries a
+ * host tooltip (`help`) with the category label and values, so hover works
+ * without JS state and without changing the SVG image.
+ */
+function barHoverOverlay(layout: BarHoverLayout, kit: GuiKit): GuiNode {
+  const { ui } = kit;
+  const n = layout.tooltips.length;
+  const plotPct = Math.max(1, 100 - layout.leftPct - layout.rightPct);
+  const cells = layout.tooltips.map((tooltip) =>
+    ui.box(
+      {
+        w: `${100 / n}%`,
+        h: "full",
+        shrink: false,
+        fill: "#00000000",
+        help: tooltip,
+        helpSide: "top",
+      },
+      [],
+    ),
+  );
+  return ui.col(
+    {
+      w: "full",
+      h: "full",
+      gap: 0,
+      pin: { top: 0, left: 0, right: 0, bottom: 0 },
+    },
+    [
+      ui.box({ w: "full", h: `${layout.topPct}%`, shrink: false }),
+      ui.row({ w: "full", h: `${layout.heightPct}%`, gap: 0, align: "stretch", shrink: false }, [
+        ui.box({ w: `${layout.leftPct}%`, shrink: false }),
+        ui.row({ w: `${plotPct}%`, h: "full", gap: 0, align: "stretch" }, cells),
+        ui.box({ w: `${layout.rightPct}%`, shrink: false }),
+      ]),
+    ],
+  );
+}
+
 export function renderPlot(spec: PlotSpec, kit: GuiKit): GuiNode {
   const { ui, palette } = kit;
   const legend = legendNode(kit, plotLegendEntries(spec));
@@ -244,12 +408,18 @@ export function renderPlot(spec: PlotSpec, kit: GuiKit): GuiNode {
     }
   }
 
-  const { svg, aspect } = plotToSvg(spec, palette);
+  const { svg, aspect, barLabelLayout, barHoverLayout } = plotToSvg(spec, palette);
   const label =
     spec.kind === "function"
       ? `Function plot y = ${cleanText(spec.expr ?? "")}`
-      : `Plot: ${spec.series.map((series, index) => cleanText(series.name ?? `Series ${index + 1}`)).join(", ")}`;
-  const image = svgImageNode(kit, svg, { aspect, label });
+      : spec.kind === "bar"
+        ? `Bar chart: ${spec.series.map((series, index) => cleanText(series.name ?? `Series ${index + 1}`)).join(", ")}`
+        : `Plot: ${spec.series.map((series, index) => cleanText(series.name ?? `Series ${index + 1}`)).join(", ")}`;
+  const image = svgImageNode(kit, svg, {
+    aspect,
+    label,
+    ...(barHoverLayout ? { overlay: barHoverOverlay(barHoverLayout, kit) } : {}),
+  });
   if (!image) {
     const fallback = fallbackPlotSummary(spec, kit);
     return legend ? ui.col({ w: "full", gap: 8 }, [fallback, legend]) : fallback;
@@ -265,7 +435,10 @@ export function renderPlot(spec: PlotSpec, kit: GuiKit): GuiNode {
       }),
     );
   }
-  children.push(image, ...nativePlotNotes(spec, kit));
+  const barLabels = nativeBarLabels(spec, kit, barLabelLayout);
+  children.push(image);
+  if (barLabels) children.push(barLabels);
+  children.push(...nativePlotNotes(spec, kit));
   if (spec.xLabel) {
     children.push(
       ui.text(cleanText(spec.xLabel), {

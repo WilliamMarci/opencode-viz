@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { bufferToAnsi } from "../src/ansi/ansi.ts";
 import { renderCustom } from "../src/preview/worker.ts";
 import { SvgImportError, prepareVizSource } from "../src/svg-import.ts";
+import { svgSizeClass } from "../src/core/svg/size.ts";
 import { parseVizValue } from "../src/core/parse.ts";
 import { renderVizValue } from "../src/core/render.ts";
 import { textWidth } from "../src/core/width.ts";
@@ -380,6 +381,16 @@ describe("SVG terminal renderer", () => {
     return result;
   }
 
+  it("accepts standard SVG xmlns and percentage rect geometry", () => {
+    const source = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50">
+      <rect width="100%" height="100%" fill="#0b1220"/>
+      <rect x="25%" y="25%" width="50%" height="50%" fill="none" stroke="accent"/>
+    </svg>`;
+    const result = renderVizValue({ type: "svg", svg: source }, { width: 40 });
+    expect(result.ok, JSON.stringify(result.errors)).toBe(true);
+    expect(brailleCount(result.buffer.text())).toBeGreaterThan(0);
+  });
+
   it("rejects unsafe or unsupported SVG before rendering", () => {
     const bad = [
       `<svg viewBox="0 0 10 10"><script>alert(1)</script></svg>`,
@@ -531,6 +542,35 @@ describe("SVG terminal renderer", () => {
     expect(text).toContain("Ab");
     expect(text).toContain("Ｚ"); // fullwidth + bold huge text
     expect(text).toContain("Ｂｉｇ"); // font-size 8/20 = 0.4 → huge
+  });
+
+  it("prefers normal SVG text size across common font-size ratios", () => {
+    expect(svgSizeClass(0.05)).toBe("small");
+    expect(svgSizeClass(0.051)).toBe("normal");
+    expect(svgSizeClass(0.09)).toBe("normal"); // default 9% of viewBox height
+    expect(svgSizeClass(0.18)).toBe("normal");
+    expect(svgSizeClass(0.181)).toBe("large");
+    expect(svgSizeClass(0.28)).toBe("large");
+    expect(svgSizeClass(0.281)).toBe("huge");
+    const source = `<svg viewBox="0 0 100 100">
+      <text x="1" y="10" fill="currentColor" font-size="6">Six</text>
+      <text x="1" y="30" fill="currentColor" font-size="15">Fifteen</text>
+      <text x="1" y="50" fill="currentColor" font-size="20">Twenty</text>
+      <text x="1" y="70" fill="currentColor" font-size="30">Thirty</text>
+    </svg>`;
+    const text = svgDoc(source, 65).buffer.text();
+    expect(text).toContain("Six"); // 6% → normal (was small before)
+    expect(text).toContain("Fifteen"); // 15% → normal (was large before)
+    expect(text).toContain("Ｔｗｅｎｔｙ"); // 20% → large
+    expect(text).toContain("Ｔｈｉｒｔｙ"); // 30% → huge
+  });
+
+  it("classifies SVG label size against the shorter viewBox side for any aspect ratio", () => {
+    // 8 / min(100, 400) = 8% → normal; height-only ratio would wrongly be 2% → small.
+    const tall = svgDoc(`<svg viewBox="0 0 100 400"><text x="5" y="20" fill="currentColor" font-size="8">Tall</text></svg>`, 40, { cols: 24 });
+    expect(tall.buffer.text()).toContain("Tall");
+    const wide = svgDoc(`<svg viewBox="0 0 400 100"><text x="5" y="20" fill="currentColor" font-size="8">Wide</text></svg>`, 40, { cols: 24 });
+    expect(wide.buffer.text()).toContain("Wide");
   });
 
   it("keeps square geometry square by mapping the viewBox onto a 2x4 Braille grid", () => {

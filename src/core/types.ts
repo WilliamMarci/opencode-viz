@@ -178,8 +178,8 @@ export interface SparklineSpec {
   fill: FillSpec;
 }
 
-export type PlotKind = "line" | "scatter" | "function" | "histogram" | "box";
-export type PlotSeriesKind = "line" | "scatter" | "histogram" | "box" | "function";
+export type PlotKind = "line" | "scatter" | "function" | "histogram" | "box" | "bar";
+export type PlotSeriesKind = "line" | "scatter" | "histogram" | "box" | "function" | "bar";
 export type PlotScale = "linear" | "log";
 
 /** Error bar: a symmetric ± magnitude, asymmetric [minus, plus] offsets, or null. */
@@ -200,6 +200,8 @@ export const REF_COLORS = [
   "cyan",
 ] as const;
 export type RefColor = (typeof REF_COLORS)[number] | AnsiColorToken;
+/** Per-bar colour: named palette/semantic colour, terminal `ansi:*` or `#rrggbb`. */
+export type PlotBarColor = RefColor | HexColor;
 
 export interface BoxStats {
   min: number;
@@ -226,6 +228,12 @@ export interface PlotSeries {
   box?: BoxStats;
   /** Scatter marker glyph (single-width Unicode character); defaults to a per-series cycle. */
   marker?: string;
+  /** Categorical vertical-bar values, aligned with PlotSpec.labels (null = missing). */
+  barValues?: (number | null)[];
+  /** Per-label bar colours (aligned with labels); undefined entries keep the series colour. */
+  barColors?: (PlotBarColor | undefined)[];
+  /** Per-label bar fill textures (aligned with labels); undefined entries use "auto". */
+  barTextures?: (FillTexture | undefined)[];
 }
 
 /** Recommended default scatter markers, cycled per scatter series. */
@@ -263,6 +271,14 @@ export interface PlotSpec {
   annotations: PlotAnnotation[];
   height: number;
   showLegend: boolean;
+  /** Show numeric values on bar plots (default true; TUI below labels, Desktop above bars). */
+  showValues: boolean;
+  /** Category labels for kind:"bar". */
+  labels?: string[];
+  /** Default per-label colours shared by bar series (series-level overrides win). */
+  barColors?: (PlotBarColor | undefined)[];
+  /** Default per-label fill textures shared by bar series (series-level overrides win). */
+  barTextures?: (FillTexture | undefined)[];
 }
 
 export type TimelineKind = "interval" | "milestone" | "event";
@@ -302,6 +318,8 @@ export interface SvgSpec {
   svg?: string;
   /** Import an SVG file: absolute path or project-relative path ending in .svg. */
   src?: string;
+  /** Original src path preserved after adapters resolve it to inline svg (for copy-path UI). */
+  sourcePath?: string;
   /** Target terminal columns; defaults to all available width. */
   cols?: number;
   /** Maximum rows for the drawing; defaults to 40. */

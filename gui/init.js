@@ -289,12 +289,13 @@ function decodeEntities(input) {
 }
 function securityCheck(source) {
   const lower = source.toLowerCase();
+  const withoutXmlns = lower.replace(/\sxmlns(?::[a-z0-9_.-]+)?\s*=\s*["'][^"']*["']/g, "");
   if (/<!doctype|<!entity|<!element|<!attlist/.test(lower)) throw new SvgError("SVG does not allow DTD / ENTITY declarations");
   if (/<\s*(script|foreignobject|iframe|image|use|style|object|embed|audio|video|link|meta)\b/.test(lower)) {
     throw new SvgError("SVG subset forbids scripts, style sheets, external resources and <use>/<image> elements");
   }
   if (/<[^>]*\son[a-z]+\s*=/.test(lower)) throw new SvgError("SVG does not allow event handler attributes (on*)");
-  if (/javascript:|data:|https?:|file:|\/\/[a-z]/i.test(lower)) throw new SvgError("SVG does not allow external or data URLs");
+  if (/javascript:|data:|https?:|file:|\/\/[a-z]/i.test(withoutXmlns)) throw new SvgError("SVG does not allow external or data URLs");
   if (/\b(href|xlink:href)\s*=/.test(lower)) throw new SvgError("SVG subset does not allow href / xlink:href references");
   if (/@import|expression\s*\(/.test(lower)) throw new SvgError("SVG does not allow CSS imports or expressions");
 }
@@ -965,11 +966,86 @@ function parseBoxStats(value, path, c) {
   }
   return { ...nums, outliers };
 }
+function parsePlotBarColorValue(raw) {
+  if (typeof raw !== "string") return void 0;
+  const value = raw.trim();
+  if (!value) return void 0;
+  if (value === "auto") return "auto";
+  const ansi = normalizeAnsiToken(value.toLowerCase());
+  if (ansi) return ansi;
+  const hex = normalizeHex(value);
+  if (hex) return hex;
+  if (REF_COLORS.includes(value)) return value;
+  return void 0;
+}
+function parsePlotBarColors(raw, key, count, path, c) {
+  if (raw === void 0) return void 0;
+  const p = `${path}.${key}`;
+  const parseOne = (value, vp) => {
+    const parsed = parsePlotBarColorValue(value);
+    if (parsed === void 0) {
+      c.add(vp, `Color must be one of ${REF_COLORS.join(" / ")}, ansi:*, #rrggbb, or auto`);
+      return { ok: false };
+    }
+    return { ok: true, value: parsed === "auto" ? void 0 : parsed };
+  };
+  if (typeof raw === "string") {
+    const one = parseOne(raw, p);
+    if (!one.ok) return void 0;
+    return Array.from({ length: count }, () => one.value);
+  }
+  if (!Array.isArray(raw)) {
+    c.add(p, `${key} must be a color name or an array of ${count} colors`);
+    return void 0;
+  }
+  if (raw.length !== count) {
+    c.add(p, `${key} array length must equal labels length (${count})`);
+    return void 0;
+  }
+  const out = [];
+  let ok = true;
+  raw.forEach((entry, i) => {
+    const one = parseOne(entry, `${p}[${i}]`);
+    if (!one.ok) ok = false;
+    else out.push(one.value);
+  });
+  return ok && out.length === count ? out : void 0;
+}
+function parsePlotBarTextures(raw, key, count, path, c) {
+  if (raw === void 0) return void 0;
+  const p = `${path}.${key}`;
+  const parseOne = (value, vp) => {
+    if (typeof value === "string" && FILL_TEXTURES.includes(value)) return value;
+    c.add(vp, `texture must be one of ${FILL_TEXTURES.join(" / ")}`);
+    return void 0;
+  };
+  if (typeof raw === "string") {
+    const one = parseOne(raw, p);
+    if (one === void 0) return void 0;
+    return Array.from({ length: count }, () => one);
+  }
+  if (!Array.isArray(raw)) {
+    c.add(p, `${key} must be a texture name or an array of ${count} textures`);
+    return void 0;
+  }
+  if (raw.length !== count) {
+    c.add(p, `${key} array length must equal labels length (${count})`);
+    return void 0;
+  }
+  const out = [];
+  let ok = true;
+  raw.forEach((entry, i) => {
+    const one = parseOne(entry, `${p}[${i}]`);
+    if (one === void 0) ok = false;
+    else out.push(one);
+  });
+  return ok && out.length === count ? out : void 0;
+}
 function parsePlot(raw, path, c) {
   const style = c.style(raw, path, PLOT_STYLES, "frame");
   const kindRaw = raw.kind ?? "line";
-  if (kindRaw !== "line" && kindRaw !== "scatter" && kindRaw !== "function" && kindRaw !== "histogram" && kindRaw !== "box") {
-    c.add(`${path}.kind`, "kind must be line / scatter / function / histogram / box");
+  if (kindRaw !== "line" && kindRaw !== "scatter" && kindRaw !== "function" && kindRaw !== "histogram" && kindRaw !== "box" && kindRaw !== "bar") {
+    c.add(`${path}.kind`, "kind must be line / scatter / function / histogram / box / bar");
     return null;
   }
   const kind = kindRaw;
@@ -995,7 +1071,120 @@ function parsePlot(raw, path, c) {
   let expr;
   let anyHistogram = false;
   let anyPoint = false;
-  if (kind === "function") {
+  let labels;
+  let barColors;
+  let barTextures;
+  if (kind !== "bar") {
+    if (raw.labels !== void 0) c.add(`${path}.labels`, "Only bar plots accept labels");
+    if (raw.colors !== void 0) c.add(`${path}.colors`, "Only bar plots accept colors");
+    if (raw.textures !== void 0) c.add(`${path}.textures`, "Only bar plots accept textures");
+    if (raw.showValues !== void 0) c.add(`${path}.showValues`, "Only bar plots accept showValues");
+  }
+  if (kind === "bar") {
+    if (raw.expr !== void 0) {
+      c.add(`${path}.expr`, "Bar plots use labels and series values instead of expr");
+      return null;
+    }
+    if (raw.bins !== void 0) {
+      c.add(`${path}.bins`, "Bar plots do not accept bins");
+      return null;
+    }
+    if (xRange !== void 0) {
+      c.add(`${path}.xRange`, "Bar plots use category labels and do not accept xRange");
+      return null;
+    }
+    if (xScale !== "linear") {
+      c.add(`${path}.xScale`, "Bar plots use a linear category axis; xScale must be linear");
+      return null;
+    }
+    if (yScale !== "linear") {
+      c.add(`${path}.yScale`, "Bar plots require yScale to be linear");
+      return null;
+    }
+    const labelsRaw = raw.labels;
+    if (!Array.isArray(labelsRaw) || labelsRaw.length < 1 || labelsRaw.length > 40) {
+      c.add(`${path}.labels`, "Bar plots require labels: an array of 1\u201340 strings");
+      return null;
+    }
+    const parsedLabels = [];
+    labelsRaw.forEach((label, i) => {
+      if (typeof label !== "string") c.add(`${path}.labels[${i}]`, "Must be a string");
+      else if (label.length > 60) c.add(`${path}.labels[${i}]`, "String too long (max 60 characters)");
+      else parsedLabels.push(label);
+    });
+    if (parsedLabels.length !== labelsRaw.length) return null;
+    labels = parsedLabels;
+    barColors = parsePlotBarColors(raw.colors, "colors", parsedLabels.length, path, c);
+    if (raw.colors !== void 0 && !barColors) return null;
+    barTextures = parsePlotBarTextures(raw.textures, "textures", parsedLabels.length, path, c);
+    if (raw.textures !== void 0 && !barTextures) return null;
+    const seriesRaw = raw.series;
+    if (!Array.isArray(seriesRaw) || seriesRaw.length < 1 || seriesRaw.length > 6) {
+      c.add(`${path}.series`, "Bar plots require series: an array of 1\u20136 items");
+      return null;
+    }
+    let ok = true;
+    seriesRaw.forEach((entry, si) => {
+      const p = `${path}.series[${si}]`;
+      if (!isRecord(entry)) {
+        c.add(p, "Must be a {name?, values, colors?, textures?} object");
+        ok = false;
+        return;
+      }
+      if (entry.kind !== void 0 && entry.kind !== "bar") {
+        c.add(`${p}.kind`, "Bar plots do not support per-series kind overrides");
+        ok = false;
+        return;
+      }
+      if (entry.points !== void 0 || entry.xerr !== void 0 || entry.yerr !== void 0) {
+        c.add(p, "Bar series use values, not points / xerr / yerr");
+        ok = false;
+        return;
+      }
+      if (entry.edges !== void 0 || entry.binErrors !== void 0 || entry.step !== void 0 || entry.marker !== void 0) {
+        c.add(p, "Bar series use values / colors / textures only");
+        ok = false;
+        return;
+      }
+      const name = c.string(entry, "name", p, false, 40);
+      const valuesRaw = entry.values;
+      if (!Array.isArray(valuesRaw) || valuesRaw.length !== parsedLabels.length) {
+        c.add(`${p}.values`, `values length must equal labels length (${parsedLabels.length})`);
+        ok = false;
+        return;
+      }
+      const values = [];
+      valuesRaw.forEach((value, vi) => {
+        if (value === null || isFiniteNumber(value)) values.push(value);
+        else c.add(`${p}.values[${vi}]`, "Must be a finite number or null");
+      });
+      if (values.length !== valuesRaw.length) {
+        ok = false;
+        return;
+      }
+      const seriesColors = parsePlotBarColors(entry.colors, "colors", parsedLabels.length, p, c);
+      if (entry.colors !== void 0 && !seriesColors) {
+        ok = false;
+        return;
+      }
+      const seriesTextures = parsePlotBarTextures(entry.textures, "textures", parsedLabels.length, p, c);
+      if (entry.textures !== void 0 && !seriesTextures) {
+        ok = false;
+        return;
+      }
+      series.push({
+        name,
+        kind: "bar",
+        points: [],
+        values: [],
+        step: false,
+        barValues: values,
+        barColors: seriesColors,
+        barTextures: seriesTextures
+      });
+    });
+    if (!ok || series.length !== seriesRaw.length) return null;
+  } else if (kind === "function") {
     expr = c.string(raw, "expr", path, true, 200);
     if (expr === void 0) return null;
     if (raw.series !== void 0) {
@@ -1281,14 +1470,14 @@ function parsePlot(raw, path, c) {
         return;
       }
       const colorRaw = entry.color ?? "warning";
-      const ansiColor = typeof colorRaw === "string" ? normalizeAnsiToken(colorRaw.trim().toLowerCase()) : void 0;
-      if (typeof colorRaw !== "string" || !REF_COLORS.includes(colorRaw) && !ansiColor) {
+      const ansiColor2 = typeof colorRaw === "string" ? normalizeAnsiToken(colorRaw.trim().toLowerCase()) : void 0;
+      if (typeof colorRaw !== "string" || !REF_COLORS.includes(colorRaw) && !ansiColor2) {
         c.add(`${p}.color`, `color must be one of ${REF_COLORS.join(" / ")}, or a terminal colour ansi:red / ansi:bright-blue / ansi:0..15`);
         ok = false;
         return;
       }
       const label = c.string(entry, "label", p, false, 40);
-      refs.push({ axis: entry.axis, value: entry.value, label, line: lineRaw, color: ansiColor ?? colorRaw });
+      refs.push({ axis: entry.axis, value: entry.value, label, line: lineRaw, color: ansiColor2 ?? colorRaw });
     });
     if (!ok) return null;
   }
@@ -1344,7 +1533,11 @@ function parsePlot(raw, path, c) {
     refs,
     annotations,
     height: heightRaw,
-    showLegend: c.boolean(raw, "showLegend", path, true)
+    showLegend: c.boolean(raw, "showLegend", path, true),
+    showValues: c.boolean(raw, "showValues", path, true),
+    labels,
+    barColors,
+    barTextures
   };
 }
 function parseMatrix(raw, path, c) {
@@ -1414,7 +1607,7 @@ function parseMatrix(raw, path, c) {
     rows,
     cols,
     values,
-    showValues: c.boolean(raw, "showValues", path, false),
+    showValues: c.boolean(raw, "showValues", path, true),
     min,
     max,
     unit: c.string(raw, "unit", path, false, 16)
@@ -1822,24 +2015,50 @@ var GUI_THEME_TOKENS = {
   surface: "surface-1",
   "on-solid": "text-on-accent"
 };
-var ANSI_HEX = [
-  "#000000",
-  "#cd0000",
-  "#00cd00",
-  "#cdcd00",
-  "#0000ee",
-  "#cd00cd",
-  "#00cdcd",
-  "#e5e5e5",
-  "#7f7f7f",
-  "#ff0000",
-  "#00ff00",
-  "#ffff00",
-  "#5c5cff",
-  "#ff00ff",
-  "#00ffff",
-  "#ffffff"
-];
+var ANSI_PALETTES = {
+  dark: [
+    "#15161e",
+    "#f7768e",
+    "#9ece6a",
+    "#e0af68",
+    "#7aa2f7",
+    "#bb9af7",
+    "#7dcfff",
+    "#c0caf5",
+    "#565f89",
+    "#ff7a93",
+    "#b9f27c",
+    "#ffd479",
+    "#8ab4ff",
+    "#d7a6ff",
+    "#9fe8ff",
+    "#ffffff"
+  ],
+  light: [
+    "#1f2430",
+    "#dc2626",
+    "#16a34a",
+    "#d97706",
+    "#2563eb",
+    "#9333ea",
+    "#0891b2",
+    "#4b5563",
+    "#9ca3af",
+    "#ef4444",
+    "#22c55e",
+    "#eab308",
+    "#3b82f6",
+    "#a855f7",
+    "#06b6d4",
+    "#111827"
+  ]
+};
+var ANSI_HEX = ANSI_PALETTES.dark;
+function ansiColor(token, palette) {
+  const index = ansiIndex(token ?? "");
+  if (index === void 0) return void 0;
+  return palette[`ansi:${index}`] ?? ANSI_HEX[index];
+}
 var REF_ROLE = {
   accent: "accent",
   muted: "muted",
@@ -1857,6 +2076,9 @@ var REF_ROLE = {
 function createGuiPalette(mode, resolveTheme) {
   const seed = PALETTES[mode === "light" ? "paper" : "midnight"];
   const palette = { ...seed };
+  ANSI_PALETTES[mode].forEach((color, index) => {
+    palette[`ansi:${index}`] = color;
+  });
   if (resolveTheme) {
     for (const [role, token] of Object.entries(GUI_THEME_TOKENS)) {
       if (!token) continue;
@@ -1888,25 +2110,30 @@ function ansiIndex(token) {
 function resolveColor(token, palette) {
   if (!token) return palette.text;
   if (token.startsWith("#")) return normalizeHexString(token) ?? palette.text;
-  const ansi = ansiIndex(token);
-  if (ansi !== void 0) return ANSI_HEX[ansi];
+  const ansi = ansiColor(token, palette);
+  if (ansi !== void 0) return ansi;
   return palette[token] ?? palette.text;
 }
 function nativeColor(token, palette) {
   if (!token) return "text-base";
   if (token.startsWith("#")) return normalizeHexString(token) ?? palette.text;
-  const ansi = ansiIndex(token);
-  if (ansi !== void 0) return ANSI_HEX[ansi];
+  const ansi = ansiColor(token, palette);
+  if (ansi !== void 0) return ansi;
   const semantic = GUI_THEME_TOKENS[token];
   if (semantic) return semantic;
   return palette[token] ?? palette.text;
 }
 function resolveRefColor(color, palette) {
-  const ansi = ansiIndex(color);
-  if (ansi !== void 0) return ANSI_HEX[ansi];
+  const ansi = ansiColor(color, palette);
+  if (ansi !== void 0) return ansi;
   const role = REF_ROLE[color];
   if (role) return palette[role] ?? palette.warning;
   return palette.warning;
+}
+function resolvePlotBarColor(color, fallback, palette) {
+  if (!color) return resolveColor(fallback, palette);
+  if (color.startsWith("#")) return resolveColor(color, palette);
+  return resolveRefColor(color, palette);
 }
 function hexToRgb(color) {
   const hex = normalizeHexString(color);
@@ -2782,8 +3009,8 @@ function renderMatrix(spec, kit) {
   const unit = spec.unit ?? "";
   const [min, max] = heatRange(spec.values.flat(), spec.min, spec.max);
   const showValues = spec.showValues;
-  const cellW = showValues ? 76 : 46;
-  const rowH = showValues ? 28 : 24;
+  const cellW = showValues ? 72 : 44;
+  const rowH = showValues ? 30 : 26;
   const labelW = 108;
   const rowGap = 2;
   const gridW = labelW + 6 + spec.cols.length * (cellW + rowGap);
@@ -2793,7 +3020,7 @@ function renderMatrix(spec, kit) {
       (col) => ui2.box({ w: cellW, h: rowH, align: "center", justify: "center" }, [
         ui2.text(cleanText(col), {
           color: nativeColor("muted", palette),
-          size: 11,
+          size: 12,
           textAlign: "center",
           truncate: true,
           selectable: true
@@ -2820,7 +3047,7 @@ function renderMatrix(spec, kit) {
             help,
             label: help
           },
-          showValues ? [ui2.text("\u2013", { color: nativeColor("faint", palette), size: 11, mono: true })] : void 0
+          showValues ? [ui2.text("\u2013", { color: nativeColor("faint", palette), size: 13, mono: true })] : void 0
         );
       }
       const fill = palette[role] ?? palette.text;
@@ -2838,7 +3065,7 @@ function renderMatrix(spec, kit) {
         showValues ? [
           ui2.text(valueWithUnit(value, unit), {
             color: readableInk(fill),
-            size: 11,
+            size: 13,
             mono: true,
             tabular: true,
             textAlign: "center"
@@ -2850,7 +3077,7 @@ function renderMatrix(spec, kit) {
       ui2.box({ w: labelW + 6, h: rowH, align: "center" }, [
         ui2.text(cleanText(rowLabel), {
           color: nativeColor("text", palette),
-          size: 12,
+          size: 14,
           truncate: true,
           selectable: true
         })
@@ -2870,7 +3097,7 @@ function renderMatrix(spec, kit) {
   const legend = ui2.row({ w: "full", gap: 6, align: "center", wrap: true }, [
     ui2.text(`${formatValue(min)}${unit}`, {
       color: nativeColor("muted", palette),
-      size: 11,
+      size: 12,
       tabular: true,
       noWrap: true,
       selectable: true
@@ -2878,7 +3105,7 @@ function renderMatrix(spec, kit) {
     ui2.row({ gap: 2, align: "center", wrap: false }, swatches),
     ui2.text(`${formatValue(max)}${unit}`, {
       color: nativeColor("muted", palette),
-      size: 11,
+      size: 12,
       tabular: true,
       noWrap: true,
       selectable: true
@@ -2949,14 +3176,8 @@ function svgImageNode(kit, svg, options) {
   if (image === null || image === void 0) return null;
   const { ui: ui2, palette } = kit;
   const label = options.label;
-  return ui2.box(
-    {
-      w: "full",
-      aspect: options.aspect > 0 ? options.aspect : 4 / 3,
-      fill: "surface-1",
-      radius: 8,
-      pad: 4
-    },
+  const scene = ui2.box(
+    { w: "full", aspect: options.aspect > 0 ? options.aspect : 4 / 3 },
     [
       ui2.image({
         image,
@@ -2967,9 +3188,11 @@ function svgImageNode(kit, svg, options) {
         label,
         radius: 4,
         placeholder: palette.surface
-      })
+      }),
+      ...options.overlay ? [options.overlay] : []
     ]
   );
+  return ui2.box({ w: "full", fill: "surface-1", radius: 8, pad: 4 }, [scene]);
 }
 
 // src/gui/svg-util.ts
@@ -3587,8 +3810,241 @@ function boxSvg(spec, palette) {
   const label = `Box plot: ${names.join(", ")}`;
   return { svg: svgDocument(width, height, body.join(""), label), aspect: width / height };
 }
+var BAR_TEXTURE_OPACITY = {
+  auto: 0.84,
+  solid: 0.9,
+  shaded: 0.66,
+  soft: 0.46,
+  light: 0.28
+};
+function rotatedSvgText(x, y, text, angle, options) {
+  const attrs = [
+    `x="${fmt(x)}"`,
+    `y="${fmt(y)}"`,
+    `transform="rotate(${fmt(angle)} ${fmt(x)} ${fmt(y)})"`,
+    `fill="${escapeXml(options.fill)}"`,
+    options.size ? `font-size="${fmt(options.size)}"` : "",
+    options.anchor ? `text-anchor="${options.anchor}"` : "",
+    options.weight ? `font-weight="${escapeXml(String(options.weight))}"` : ""
+  ].filter(Boolean);
+  return `<text ${attrs.join(" ")}>${escapeXml(text)}</text>`;
+}
+function barSvg(spec, palette) {
+  const labels = spec.labels ?? [];
+  const series = spec.series.filter(
+    (entry) => entry.kind === "bar" && Array.isArray(entry.barValues) && entry.barValues.length === labels.length
+  );
+  const n = Math.max(1, labels.length);
+  const m = Math.max(1, series.length);
+  let dataMin = 0;
+  let dataMax = 0;
+  let hasAny = false;
+  for (const entry of series) {
+    for (const value of entry.barValues ?? []) {
+      if (value === null || !Number.isFinite(value)) continue;
+      hasAny = true;
+      dataMin = Math.min(dataMin, value);
+      dataMax = Math.max(dataMax, value);
+    }
+  }
+  if (!hasAny) dataMax = 1;
+  let yLo;
+  let yHi;
+  let ticks;
+  if (spec.yRange) {
+    [yLo, yHi] = spec.yRange;
+    ticks = buildTicks("linear", yLo, yHi, 5);
+  } else {
+    const set = niceTicks(dataMin, dataMax, 5, { includeZero: true });
+    yLo = set.lo;
+    yHi = set.hi;
+    ticks = set.ticks.map((value) => ({ value, label: formatTick(value, set.step) }));
+  }
+  if (!(yHi > yLo)) yHi = yLo + 1;
+  const width = 720;
+  const left = 62;
+  const right = 26;
+  const top = 18;
+  const plotW = width - left - right;
+  const labelsInSvg = labels.every((label2) => !hasUnsupportedSvgGlyphs(label2));
+  const slotW = plotW / n;
+  const hasNegative = dataMin < 0;
+  const showValueLabels = spec.showValues === true;
+  const svgLabelPlans = labelsInSvg ? labels.map((label2) => {
+    const text = cleanText(label2);
+    let units = 0;
+    for (const ch of Array.from(text)) units += /\s/.test(ch) ? 3 : 6;
+    const mode = units <= Math.max(8, slotW - 4) ? "horizontal" : units > Math.max(32, slotW * 1.9 - 4) ? "vertical" : "tilt";
+    return { text, units, mode };
+  }) : [];
+  const svgBottom = svgLabelPlans.reduce((max, plan) => {
+    const tilt = Math.sin(35 * Math.PI / 180);
+    if (plan.mode === "horizontal") return Math.max(max, 28);
+    if (plan.mode === "tilt") return Math.max(max, 12 + plan.units * tilt + 14);
+    return Math.max(max, 10 + plan.units + 8);
+  }, 28);
+  const bottom = !labelsInSvg ? showValueLabels && hasNegative ? 24 : 10 : svgBottom;
+  const plotH = clamp(spec.height * 22, 132, 396);
+  const height = top + plotH + bottom;
+  const axisBottom = top + plotH;
+  const yOf = (value) => top + (1 - (value - yLo) / (yHi - yLo)) * plotH;
+  const baselineValue = clamp(0, yLo, yHi);
+  const baselineY = clamp(yOf(baselineValue), top, axisBottom);
+  const xOfCategory = (value) => left + (clamp(value, -0.5, n - 0.5) + 0.5) / n * plotW;
+  const body = [];
+  const data = [];
+  const valueLabels = [];
+  for (const tick of ticks) {
+    if (tick.value < yLo - 1e-9 || tick.value > yHi + 1e-9) continue;
+    const y = yOf(tick.value);
+    body.push(svgLine(left, y, left + plotW, y, palette.grid, 1, void 0, 0.5));
+  }
+  for (const ref of spec.refs) {
+    const color = resolveRefColor(ref.color, palette);
+    const dash = refDash(ref);
+    if (ref.axis === "x") {
+      if (ref.value < -0.5 || ref.value > n - 0.5) continue;
+      const x = xOfCategory(ref.value);
+      body.push(svgLine(x, top, x, axisBottom, color, 1.5, dash, 0.9));
+    } else {
+      if (ref.value < yLo || ref.value > yHi) continue;
+      const y = yOf(ref.value);
+      body.push(svgLine(left, y, left + plotW, y, color, 1.5, dash, 0.9));
+    }
+  }
+  let groupW = Math.min(64, Math.max(2, slotW * 0.62));
+  if (groupW < m * 2) groupW = Math.min(slotW, m * 2);
+  groupW = Math.min(groupW, Math.max(1, slotW - 2));
+  const innerGap = m > 1 && groupW >= m * 2 + (m - 1) ? Math.min(4, Math.max(1, groupW * 0.06)) : 0;
+  const barW = Math.max(1, (groupW - innerGap * (m - 1)) / m);
+  const usedW = barW * m + innerGap * (m - 1);
+  for (let i = 0; i < n; i++) {
+    const centerX = left + (i + 0.5) * slotW;
+    const groupStart = centerX - usedW / 2;
+    for (let si = 0; si < m; si++) {
+      const raw = series[si].barValues?.[i];
+      if (raw === null || raw === void 0 || !Number.isFinite(raw)) continue;
+      const value = clamp(raw, yLo, yHi);
+      const yValue = yOf(value);
+      const rectY = Math.min(yValue, baselineY);
+      const rectH = Math.max(1, Math.abs(yValue - baselineY));
+      const x = groupStart + si * (barW + innerGap);
+      const color = resolvePlotBarColor(
+        series[si].barColors?.[i] ?? spec.barColors?.[i],
+        seriesRole(si),
+        palette
+      );
+      const texture = series[si].barTextures?.[i] ?? spec.barTextures?.[i] ?? "auto";
+      const opacity = BAR_TEXTURE_OPACITY[texture] ?? BAR_TEXTURE_OPACITY.auto;
+      const rx = barW >= 6 ? 2 : 0;
+      data.push(
+        `<rect x="${fmt(x)}" y="${fmt(rectY)}" width="${fmt(Math.max(1, barW))}" height="${fmt(rectH)}"${rx ? ` rx="${rx}"` : ""} fill="${escapeXml(color)}" fill-opacity="${fmt(opacity)}" />`
+      );
+      const valueText = formatValue(raw);
+      if (showValueLabels && barW >= Math.max(12, valueText.length * 5.2)) {
+        const cx = x + barW / 2;
+        if (raw < 0) {
+          valueLabels.push(svgText(cx, rectY + rectH + 12, valueText, { fill: color, size: 10, weight: 600, anchor: "middle" }));
+        } else {
+          valueLabels.push(svgText(cx, rectY - 4, valueText, { fill: color, size: 10, weight: 600, anchor: "middle" }));
+        }
+      }
+    }
+  }
+  for (const ref of spec.refs) {
+    if (!ref.label) continue;
+    const color = resolveRefColor(ref.color, palette);
+    const label2 = truncateLabel(ref.label, 40);
+    if (!label2 || hasUnsupportedSvgGlyphs(label2)) continue;
+    if (ref.axis === "x") {
+      if (ref.value < -0.5 || ref.value > n - 0.5) continue;
+      const x = clamp(xOfCategory(ref.value) + 4, left + 2, left + plotW - 6);
+      data.push(svgText(x, top + 12, label2, { fill: color, size: 10, weight: 600 }));
+    } else {
+      if (ref.value < yLo || ref.value > yHi) continue;
+      const y = clamp(yOf(ref.value) - 4, top + 10, axisBottom - 2);
+      data.push(svgText(left + plotW - 4, y, label2, { fill: color, size: 10, weight: 600, anchor: "end" }));
+    }
+  }
+  for (const note of spec.annotations) {
+    if (note.x < -0.5 || note.x > n - 0.5 || note.y < yLo || note.y > yHi) continue;
+    if (hasUnsupportedSvgGlyphs(note.text)) continue;
+    const x = clamp(xOfCategory(note.x) + 4, left + 2, left + plotW - 6);
+    const y = clamp(yOf(note.y) - 4, top + 10, axisBottom - 2);
+    data.push(svgText(x, y, truncateLabel(note.text, 60), { fill: palette.text, size: 11, weight: 500 }));
+  }
+  const clipId = "viz-plot-clip";
+  body.push(`<defs><clipPath id="${clipId}"><rect x="${fmt(left)}" y="${fmt(top)}" width="${fmt(plotW)}" height="${fmt(plotH)}" /></clipPath></defs>`);
+  body.push(`<g clip-path="url(#${clipId})">${data.join("")}</g>`);
+  body.push(svgLine(left, top, left, axisBottom, palette.border, 1));
+  body.push(svgLine(left, axisBottom, left + plotW, axisBottom, palette.border, 1));
+  if (baselineY < axisBottom - 0.5) {
+    body.push(svgLine(left, baselineY, left + plotW, baselineY, palette.border, 1));
+  }
+  body.push(...valueLabels);
+  for (const tick of ticks) {
+    if (tick.value < yLo - 1e-9 || tick.value > yHi + 1e-9) continue;
+    const y = yOf(tick.value);
+    body.push(svgLine(left - 4, y, left, y, palette.axis, 1));
+    body.push(svgText(left - 8, y, tick.label, { fill: palette.muted, size: 10, anchor: "end", baseline: "central" }));
+  }
+  if (labelsInSvg) {
+    const tilt = Math.sin(35 * Math.PI / 180);
+    for (let i = 0; i < n; i++) {
+      const plan = svgLabelPlans[i];
+      if (!plan.text) continue;
+      const centerX = left + (i + 0.5) * slotW;
+      if (plan.mode === "vertical") {
+        body.push(rotatedSvgText(centerX, axisBottom + 10, plan.text, -90, { fill: palette.muted, size: 11, anchor: "end" }));
+      } else if (plan.mode === "tilt") {
+        const y = axisBottom + 12 + plan.units * tilt / 2 + 6;
+        body.push(rotatedSvgText(centerX, y, plan.text, -35, { fill: palette.muted, size: 11, anchor: "middle" }));
+      } else {
+        body.push(
+          svgText(centerX, axisBottom + 18, plan.text, {
+            fill: palette.muted,
+            size: 11,
+            anchor: "middle"
+          })
+        );
+      }
+    }
+  }
+  const names = series.filter((entry) => entry.name).map((entry) => entry.name);
+  const label = `Bar chart${names.length ? `: ${names.join(", ")}` : ""}`;
+  const tooltips = labels.map((entry, index) => {
+    const parts = [cleanText(entry) || `#${index + 1}`];
+    for (const seriesEntry of series) {
+      const rawValue = seriesEntry.barValues?.[index];
+      if (rawValue === null || rawValue === void 0 || !Number.isFinite(rawValue)) continue;
+      const seriesName = cleanText(seriesEntry.name ?? "");
+      const value = formatValue(rawValue);
+      parts.push(seriesName ? `${seriesName} ${value}` : value);
+    }
+    return parts.join(" \xB7 ");
+  });
+  return {
+    svg: svgDocument(width, height, body.join(""), label),
+    aspect: width / height,
+    ...labelsInSvg ? {} : {
+      barLabelLayout: {
+        labels: labels.map((entry) => cleanText(entry)),
+        leftPct: left / width * 100,
+        rightPct: right / width * 100
+      }
+    },
+    barHoverLayout: {
+      tooltips,
+      leftPct: left / width * 100,
+      rightPct: right / width * 100,
+      topPct: top / height * 100,
+      heightPct: plotH / height * 100
+    }
+  };
+}
 function plotToSvg(spec, palette) {
   if (spec.kind === "box") return boxSvg(spec, palette);
+  if (spec.kind === "bar") return barSvg(spec, palette);
   return cartesianSvg(spec, palette);
 }
 
@@ -3676,7 +4132,7 @@ function plotLegendEntries(spec) {
     if (entry.kind === "scatter") {
       marker = entry.marker ?? SCATTER_MARKERS[scatterIndex % SCATTER_MARKERS.length];
       scatterIndex++;
-    } else if (entry.kind === "histogram") marker = "\u25A0";
+    } else if (entry.kind === "histogram" || entry.kind === "bar") marker = "\u25A0";
     else if (entry.kind === "box") marker = "\u25C6";
     return {
       label: cleanText(entry.name ?? `Series ${index + 1}`),
@@ -3709,6 +4165,11 @@ function fallbackPlotSummary(spec, kit) {
       const lo = Math.min(...series.values);
       const hi = Math.max(...series.values);
       detail = `histogram \xB7 ${series.values.length} samples \xB7 ${formatValue(lo)}\u2013${formatValue(hi)}${series.step ? " \xB7 step" : ""}`;
+    } else if (series.kind === "bar") {
+      const values = (series.barValues ?? []).filter((value) => value !== null);
+      const lo = values.length > 0 ? Math.min(...values) : 0;
+      const hi = values.length > 0 ? Math.max(...values) : 0;
+      detail = `bar \xB7 ${values.length} categories \xB7 ${formatValue(lo)}\u2013${formatValue(hi)}`;
     } else if (series.box) {
       const box = series.box;
       detail = `min ${formatValue(box.min)} \xB7 Q1 ${formatValue(box.q1)} \xB7 median ${formatValue(box.median)} \xB7 Q3 ${formatValue(box.q3)} \xB7 max ${formatValue(box.max)}`;
@@ -3760,6 +4221,135 @@ function nativePlotNotes(spec, kit) {
   }
   return rows.length > 0 ? [ui2.col({ w: "full", gap: 4, role: "group", label: "Chart notes" }, rows)] : [];
 }
+var CJK_GLYPH_RE = /[\u1100-\u11FF\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFFEF]/u;
+var BAR_LABEL_TILT = -35;
+function barLabelUnits(text) {
+  let units = 0;
+  for (const ch of Array.from(text)) {
+    if (/\s/.test(ch)) units += 3;
+    else if (CJK_GLYPH_RE.test(ch)) units += 11;
+    else units += 6;
+  }
+  return units;
+}
+function barLabelNativeWidth(text) {
+  let width = 0;
+  for (const ch of Array.from(text)) {
+    if (/\s/.test(ch)) width += 4;
+    else if (CJK_GLYPH_RE.test(ch)) width += 15;
+    else width += 8;
+  }
+  return width;
+}
+function planBarLabel(label, slotUnits) {
+  const units = barLabelUnits(label);
+  const lineH = 16;
+  const fits = units <= Math.max(8, slotUnits - 4);
+  if (fits) return { mode: "horizontal", label, topPad: 4, height: 28 };
+  const veryLong = units > Math.max(32, slotUnits * 1.9 - 4);
+  const nativeW = barLabelNativeWidth(label);
+  if (veryLong && CJK_GLYPH_RE.test(label)) {
+    const chars = Array.from(label);
+    const topPad2 = 4;
+    return { mode: "vertical-cjk", label, topPad: topPad2, height: topPad2 + chars.length * 13 + 8 };
+  }
+  const half2 = veryLong ? nativeW / 2 + 2 : nativeW * Math.sin(Math.abs(BAR_LABEL_TILT) * Math.PI / 180) / 2 + 2;
+  const topPad = Math.max(4, half2 - lineH / 2 + 2);
+  return {
+    mode: veryLong ? "vertical-latin" : "rotated",
+    label,
+    topPad,
+    height: topPad + lineH / 2 + half2 + 4
+  };
+}
+function barLabelNode(plan, kit) {
+  const { ui: ui2, palette } = kit;
+  const color = nativeColor("text", palette);
+  const size = 11;
+  if (plan.mode === "vertical-cjk") {
+    const chars = Array.from(plan.label);
+    return ui2.col({ gap: 0, align: "center" }, chars.map(
+      (ch) => ui2.text(ch, { color, size, lineHeight: 13, textAlign: "center", noWrap: true, selectable: true })
+    ));
+  }
+  const text = ui2.text(plan.label, {
+    color,
+    size,
+    weight: "medium",
+    textAlign: "center",
+    noWrap: true,
+    selectable: true
+  });
+  if (plan.mode === "horizontal") return text;
+  return ui2.box(
+    { rotate: plan.mode === "vertical-latin" ? -90 : BAR_LABEL_TILT, origin: { x: 0.5, y: 0.5 }, align: "center", justify: "center" },
+    [text]
+  );
+}
+function nativeBarLabels(spec, kit, layout) {
+  if (spec.kind !== "bar" || !layout || layout.labels.length === 0) return null;
+  const { ui: ui2 } = kit;
+  const n = layout.labels.length;
+  const plotPct = Math.max(1, 100 - layout.leftPct - layout.rightPct);
+  const plotUnits = 720 * (plotPct / 100);
+  const slotUnits = plotUnits / n;
+  const plans = layout.labels.map((label) => planBarLabel(cleanText(label), slotUnits));
+  const rowH = Math.max(28, ...plans.map((plan) => Math.ceil(plan.height)));
+  const cells = plans.map(
+    (plan) => ui2.box(
+      {
+        w: `${100 / n}%`,
+        h: rowH,
+        shrink: false,
+        align: "start",
+        justify: "center",
+        pt: plan.topPad
+      },
+      [barLabelNode(plan, kit)]
+    )
+  );
+  return ui2.box({ w: "full", px: 4, role: "group", label: "Bar labels" }, [
+    ui2.row({ w: "full", gap: 0, align: "start" }, [
+      ui2.box({ w: `${layout.leftPct}%`, shrink: false }),
+      ui2.row({ w: `${plotPct}%`, gap: 0, align: "start" }, cells),
+      ui2.box({ w: `${layout.rightPct}%`, shrink: false })
+    ])
+  ]);
+}
+function barHoverOverlay(layout, kit) {
+  const { ui: ui2 } = kit;
+  const n = layout.tooltips.length;
+  const plotPct = Math.max(1, 100 - layout.leftPct - layout.rightPct);
+  const cells = layout.tooltips.map(
+    (tooltip) => ui2.box(
+      {
+        w: `${100 / n}%`,
+        h: "full",
+        shrink: false,
+        fill: "#00000000",
+        help: tooltip,
+        helpSide: "top"
+      },
+      []
+    )
+  );
+  return ui2.col(
+    {
+      w: "full",
+      h: "full",
+      gap: 0,
+      pin: { top: 0, left: 0, right: 0, bottom: 0 }
+    },
+    [
+      ui2.box({ w: "full", h: `${layout.topPct}%`, shrink: false }),
+      ui2.row({ w: "full", h: `${layout.heightPct}%`, gap: 0, align: "stretch", shrink: false }, [
+        ui2.box({ w: `${layout.leftPct}%`, shrink: false }),
+        ui2.row({ w: `${plotPct}%`, h: "full", gap: 0, align: "stretch" }, cells),
+        ui2.box({ w: `${layout.rightPct}%`, shrink: false })
+      ])
+    ]
+  );
+}
 function renderPlot(spec, kit) {
   const { ui: ui2, palette } = kit;
   const legend = legendNode(kit, plotLegendEntries(spec));
@@ -3807,9 +4397,13 @@ function renderPlot(spec, kit) {
       return ui2.col({ w: "full", gap: 6 }, children2);
     }
   }
-  const { svg, aspect } = plotToSvg(spec, palette);
-  const label = spec.kind === "function" ? `Function plot y = ${cleanText(spec.expr ?? "")}` : `Plot: ${spec.series.map((series, index) => cleanText(series.name ?? `Series ${index + 1}`)).join(", ")}`;
-  const image = svgImageNode(kit, svg, { aspect, label });
+  const { svg, aspect, barLabelLayout, barHoverLayout } = plotToSvg(spec, palette);
+  const label = spec.kind === "function" ? `Function plot y = ${cleanText(spec.expr ?? "")}` : spec.kind === "bar" ? `Bar chart: ${spec.series.map((series, index) => cleanText(series.name ?? `Series ${index + 1}`)).join(", ")}` : `Plot: ${spec.series.map((series, index) => cleanText(series.name ?? `Series ${index + 1}`)).join(", ")}`;
+  const image = svgImageNode(kit, svg, {
+    aspect,
+    label,
+    ...barHoverLayout ? { overlay: barHoverOverlay(barHoverLayout, kit) } : {}
+  });
   if (!image) {
     const fallback = fallbackPlotSummary(spec, kit);
     return legend ? ui2.col({ w: "full", gap: 8 }, [fallback, legend]) : fallback;
@@ -3825,7 +4419,10 @@ function renderPlot(spec, kit) {
       })
     );
   }
-  children.push(image, ...nativePlotNotes(spec, kit));
+  const barLabels = nativeBarLabels(spec, kit, barLabelLayout);
+  children.push(image);
+  if (barLabels) children.push(barLabels);
+  children.push(...nativePlotNotes(spec, kit));
   if (spec.xLabel) {
     children.push(
       ui2.text(cleanText(spec.xLabel), {
@@ -3937,10 +4534,21 @@ function renderSparkline(spec, kit) {
   return ui2.col({ w: "full", gap: 4 }, children);
 }
 
+// src/core/svg/size.ts
+var SVG_SIZE_SMALL_MAX = 0.05;
+var SVG_SIZE_NORMAL_MAX = 0.18;
+var SVG_SIZE_LARGE_MAX = 0.28;
+function svgSizeClass(ratio) {
+  if (ratio <= SVG_SIZE_SMALL_MAX) return "small";
+  if (ratio <= SVG_SIZE_NORMAL_MAX) return "normal";
+  if (ratio <= SVG_SIZE_LARGE_MAX) return "large";
+  return "huge";
+}
+
 // src/gui/svg-normalize.ts
 var IDENTITY = [1, 0, 0, 1, 0, 0];
-var TARGET_WIDTH = 720;
-var SIZE_PX = { small: 11, normal: 13.5, large: 17, huge: 22 };
+var TARGET_WIDTH = 560;
+var SIZE_PX = { small: 13, normal: 16, large: 20, huge: 25 };
 function multiply(m, n) {
   return [
     m[0] * n[0] + m[2] * n[1],
@@ -4023,7 +4631,10 @@ function resolveSvgPaint(value, palette) {
   if (v === "currentcolor") return palette.text;
   if (v.startsWith("#")) return normalizeHex(v) ?? palette.muted;
   const ansi = normalizeAnsiToken(v);
-  if (ansi) return ANSI_HEX[Number(ansi.slice(5))] ?? palette.text;
+  if (ansi) {
+    const index = Number(ansi.slice(5));
+    return palette[`ansi:${index}`] ?? ANSI_HEX[index] ?? palette.text;
+  }
   if (NAMED_COLORS[v]) return NAMED_COLORS[v];
   const rgb = /^rgb\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)$/.exec(v);
   if (rgb) {
@@ -4134,6 +4745,7 @@ function attrString(pairs) {
 function normalizeSvgForGui(svg, palette, label, externalText) {
   const doc = parseSvg(svg);
   const [vbX, vbY, vbW, vbH] = doc.viewBox;
+  const sizeRef = Math.min(vbW, vbH);
   const scale = TARGET_WIDTH / vbW;
   const targetH = vbH * scale;
   const root = {
@@ -4144,7 +4756,7 @@ function normalizeSvgForGui(svg, palette, label, externalText) {
     opacity: 1,
     fillOpacity: 1,
     strokeOpacity: 1,
-    fontSize: Math.max(1, vbH * 0.09),
+    fontSize: Math.max(1, sizeRef * 0.09),
     fontWeight: "normal",
     anchor: "start",
     arrowEnd: false,
@@ -4176,8 +4788,7 @@ function normalizeSvgForGui(svg, palette, label, externalText) {
         return;
       }
       const fill2 = resolveSvgPaint(ctx.fill !== "none" ? ctx.fill : "currentcolor", palette) ?? palette.text;
-      const ratio = ctx.fontSize / vbH;
-      const sizeClass = ctx.sizeClass ?? (ratio <= 0.065 ? "small" : ratio <= 0.13 ? "normal" : ratio <= 0.22 ? "large" : "huge");
+      const sizeClass = ctx.sizeClass ?? svgSizeClass(ctx.fontSize / sizeRef);
       const x = numberAttr(el.attrs, "x");
       const y = numberAttr(el.attrs, "y");
       const attrs2 = attrString([
@@ -4187,10 +4798,10 @@ function normalizeSvgForGui(svg, palette, label, externalText) {
       const styles = attrString([
         ["fill", fill2],
         ["font-size", fmt(SIZE_PX[sizeClass] / scale)],
-        ["font-weight", ctx.fontWeight === "bold" ? "bold" : void 0],
+        ["font-weight", ctx.fontWeight === "bold" ? "bold" : "normal"],
         ["text-anchor", ctx.anchor],
-        ["opacity", ctx.opacity !== 1 ? fmt(ctx.opacity) : void 0],
-        ["fill-opacity", ctx.fillOpacity !== 1 ? fmt(ctx.fillOpacity) : void 0]
+        ["opacity", fmt(ctx.opacity)],
+        ["fill-opacity", fmt(ctx.fillOpacity)]
       ]);
       parts.push(`<text${attrs2}${matrixAttr(ctx.matrix)}${styles}>${escapeXml(raw)}</text>`);
       return;
@@ -4199,30 +4810,50 @@ function normalizeSvgForGui(svg, palette, label, externalText) {
     if (!geometryKeys) return;
     const style = parseStyleAttr(el.attrs.style);
     const styleOrAttr = (key) => style[key] ?? el.attrs[key];
-    const geometry = geometryKeys.map((key) => [key, el.attrs[key]]).filter(([, value]) => value !== void 0);
+    const geometry = geometryKeys.map((key) => {
+      const raw = el.attrs[key];
+      if (raw !== void 0 && el.tag === "rect") {
+        const trimmed = raw.trim();
+        if (trimmed.endsWith("%")) {
+          const n = Number(trimmed.slice(0, -1));
+          if (Number.isFinite(n)) {
+            const reference = ["y", "height", "ry"].includes(key) ? vbH : vbW;
+            return [key, fmt(n / 100 * reference)];
+          }
+        }
+      }
+      return [key, raw];
+    }).filter(([, value]) => value !== void 0);
     const fill = resolveSvgPaint(ctx.fill, palette) ?? "none";
     const stroke = resolveSvgPaint(ctx.stroke, palette);
     const strokeWidth = Math.max(0.9, Math.min(6, ctx.strokeWidth));
-    const dash = ctx.dash && ctx.dash.length > 0 ? ctx.dash.map((value) => fmt(Math.max(1.5, Math.min(18, value * 1.5)) / scale)).join(" ") : void 0;
+    const matrixScale = Math.sqrt(Math.abs(ctx.matrix[0] * ctx.matrix[3] - ctx.matrix[1] * ctx.matrix[2])) || 1;
+    const dashScreenScale = scale * matrixScale;
+    const dash = ctx.dash && ctx.dash.length > 0 ? ctx.dash.map((value) => fmt(Math.max(1.5, Math.min(18, value * dashScreenScale)) / dashScreenScale)).join(" ") : "none";
     const attrs = [...geometry];
-    if (styleOrAttr("fill-rule")) attrs.push(["fill-rule", styleOrAttr("fill-rule")]);
+    attrs.push(["fill-rule", styleOrAttr("fill-rule") ?? "nonzero"]);
     attrs.push(["fill", fill]);
+    attrs.push(["fill-opacity", fmt(ctx.fillOpacity)]);
+    attrs.push(["opacity", fmt(ctx.opacity)]);
     if (stroke) {
       attrs.push(["stroke", stroke]);
       attrs.push(["stroke-width", fmt(strokeWidth / scale)]);
       attrs.push(["stroke-linecap", "round"]);
       attrs.push(["stroke-linejoin", "round"]);
-      if (dash) attrs.push(["stroke-dasharray", dash]);
+      attrs.push(["stroke-dasharray", dash]);
+      attrs.push(["stroke-opacity", fmt(ctx.strokeOpacity)]);
       if (["line", "polyline", "path", "polygon"].includes(el.tag)) {
-        if (ctx.arrowEnd) attrs.push(["marker-end", `url(#${markerFor(stroke, "end")})`]);
-        if (ctx.arrowStart) attrs.push(["marker-start", `url(#${markerFor(stroke, "start")})`]);
+        attrs.push(["marker-end", ctx.arrowEnd ? `url(#${markerFor(stroke, "end")})` : "none"]);
+        attrs.push(["marker-start", ctx.arrowStart ? `url(#${markerFor(stroke, "start")})` : "none"]);
       }
     } else {
       attrs.push(["stroke", "none"]);
+      attrs.push(["stroke-opacity", "1"]);
+      if (["line", "polyline", "path", "polygon"].includes(el.tag)) {
+        attrs.push(["marker-end", "none"]);
+        attrs.push(["marker-start", "none"]);
+      }
     }
-    if (ctx.opacity !== 1) attrs.push(["opacity", fmt(ctx.opacity)]);
-    if (fill !== "none" && ctx.fillOpacity !== 1) attrs.push(["fill-opacity", fmt(ctx.fillOpacity)]);
-    if (stroke && ctx.strokeOpacity !== 1) attrs.push(["stroke-opacity", fmt(ctx.strokeOpacity)]);
     parts.push(`<${el.tag}${attrString(attrs)}${matrixAttr(ctx.matrix)} />`);
   };
   for (const child of doc.root.children) walk(child, root);
@@ -4238,10 +4869,38 @@ function normalizeSvgForGui(svg, palette, label, externalText) {
   const title = label ? `<title>${escapeXml(label)}</title>` : "";
   const defsBlock = defs.length > 0 ? `<defs>${defs.join("")}</defs>` : "";
   const outer = `translate(${fmt(-vbX * scale)} ${fmt(-vbY * scale)}) scale(${fmt(scale)})`;
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${TARGET_WIDTH}" height="${fmt(targetH)}" viewBox="0 0 ${TARGET_WIDTH} ${fmt(targetH)}" role="img"${label ? ` aria-label="${escapeXml(label)}"` : ""}>${title}${defsBlock}<g transform="${outer}">${parts.join("")}</g></svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${TARGET_WIDTH}" height="${fmt(targetH)}" viewBox="0 0 ${TARGET_WIDTH} ${fmt(targetH)}" role="img"${label ? ` aria-label="${escapeXml(label)}"` : ""}>${title}${defsBlock}<g transform="${outer}" fill="none" stroke="none" stroke-dasharray="none">${parts.join("")}</g></svg>`;
 }
 
 // src/gui/svg.ts
+function withCopyPath(node, spec, kit) {
+  const sourcePath = spec.sourcePath;
+  if (!sourcePath || !kit.copySvgPath) return node;
+  const { ui: ui2, palette } = kit;
+  const icon = ui2.icon?.("copy", { size: 16, color: nativeColor("text", palette) }) ?? ui2.text("\u29C9", { color: nativeColor("text", palette), size: 14, weight: "semibold" });
+  const button = ui2.box(
+    {
+      key: "copy-svg-path",
+      w: 28,
+      h: 28,
+      radius: 6,
+      align: "center",
+      justify: "center",
+      role: "button",
+      label: "Copy path",
+      help: `Copy path: ${sourcePath}`,
+      helpSide: "left",
+      cursor: "pointer",
+      fill: "surface-2",
+      hover: "surface-hover",
+      press: "surface-press",
+      pin: { top: 8, right: 8 },
+      onPress: () => kit.copySvgPath?.(sourcePath)
+    },
+    [icon]
+  );
+  return ui2.box({ w: "full", key: "svg-with-copy", hoverGroup: true }, [node, button]);
+}
 function renderSvgComponent(spec, kit) {
   const { ui: ui2, palette } = kit;
   if (!spec.svg) {
@@ -4264,7 +4923,7 @@ function renderSvgComponent(spec, kit) {
   }
   if (image) {
     const pending = [...new Set(externalText.map((text) => cleanText(text)).filter(Boolean))];
-    if (pending.length === 0) return image;
+    if (pending.length === 0) return withCopyPath(image, spec, kit);
     const labels = ui2.row({ w: "full", gap: 6, wrap: true, align: "center", role: "group", label: "SVG labels" }, [
       ui2.text("Labels", { color: nativeColor("faint", palette), size: 11, weight: "medium", noWrap: true }),
       ...pending.map(
@@ -4273,7 +4932,7 @@ function renderSvgComponent(spec, kit) {
         ])
       )
     ]);
-    return ui2.col({ w: "full", gap: 6 }, [image, labels]);
+    return withCopyPath(ui2.col({ w: "full", gap: 6 }, [image, labels]), spec, kit);
   }
   return ui2.col({ w: "full", gap: 4, fill: "surface-1", radius: 8, pad: 10 }, [
     ui2.text("SVG preview unavailable", { color: nativeColor("warning", palette), size: 12, weight: "semibold" }),
@@ -4650,7 +5309,7 @@ function resolveDocSvgSources(doc, resolver, directory) {
       return item;
     }
     changed = true;
-    const resolved = { ...item, svg: state.text, src: void 0 };
+    const resolved = { ...item, svg: state.text, src: void 0, sourcePath: item.sourcePath ?? item.src };
     return resolved;
   });
   return { doc: changed ? { ...doc, items } : doc, pending, errors };
@@ -4663,6 +5322,13 @@ var half = import_plugin.default.defineWindow((ctx) => {
   const Workspace = ctx.GetService("Workspace");
   const Sessions = ctx.GetService("Sessions");
   const Theme = ctx.GetService("Theme");
+  const System = (() => {
+    try {
+      return ctx.GetService("System");
+    } catch {
+      return void 0;
+    }
+  })();
   const changed = ctx.CreateSignal();
   const imageCache = createSvgImageCache({
     FromSvg: (svg) => Images.FromSvg(svg),
@@ -4692,29 +5358,42 @@ var half = import_plugin.default.defineWindow((ctx) => {
       }
     });
   }
-  function kitFor(view) {
+  function workspacePath(directory, relative) {
+    const base = directory.replace(/[\\/]+$/, "");
+    const rel = relative.replace(/^\.\//, "");
+    if (!base) return rel;
+    if (/^([/\\]|[A-Za-z]:)/.test(rel)) return rel;
+    const sep = base.includes("\\") && !base.includes("/") ? "\\" : "/";
+    return `${base}${sep}${rel.replaceAll("/", sep)}`;
+  }
+  function kitFor(view, sessionId) {
     const palette = paletteFor(view);
+    const directory = directoryFor(sessionId);
     return {
       ui: runtimeUi,
       palette,
-      imageForSvg: (svg) => imageCache.imageForSvg(svg)
+      imageForSvg: (svg) => imageCache.imageForSvg(svg),
+      copySvgPath: System ? (src) => {
+        System.CopyText(workspacePath(directory, src));
+      } : void 0
     };
   }
   function renderBlock(view, props) {
     const source = props.code;
     if (!source.trim()) return void 0;
+    const kit = kitFor(view, props.sessionId);
     const parsed = parseVizSource(source);
     if (!parsed.ok) {
       if (props.streaming) return void 0;
-      return buildGuiErrorCard(kitFor(view), source, parsed.errors);
+      return buildGuiErrorCard(kit, source, parsed.errors);
     }
     const resolved = resolveDocSvgSources(parsed.doc, sourceResolver, directoryFor(props.sessionId));
     if (resolved.errors.length > 0) {
       if (props.streaming) return void 0;
-      return buildGuiErrorCard(kitFor(view), source, resolved.errors);
+      return buildGuiErrorCard(kit, source, resolved.errors);
     }
     if (resolved.pending) return void 0;
-    return buildGuiDocument(resolved.doc, kitFor(view));
+    return buildGuiDocument(resolved.doc, kit);
   }
   ctx.AddCodeBlock({
     id: "viz",

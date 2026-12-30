@@ -56,12 +56,15 @@ function decodeEntities(input: string): string {
 
 function securityCheck(source: string): void {
   const lower = source.toLowerCase();
+  // Namespace declarations are metadata, not fetched resources; standard SVG output
+  // commonly includes xmlns="http://www.w3.org/2000/svg".
+  const withoutXmlns = lower.replace(/\sxmlns(?::[a-z0-9_.-]+)?\s*=\s*["'][^"']*["']/g, "");
   if (/<!doctype|<!entity|<!element|<!attlist/.test(lower)) throw new SvgError("SVG does not allow DTD / ENTITY declarations");
   if (/<\s*(script|foreignobject|iframe|image|use|style|object|embed|audio|video|link|meta)\b/.test(lower)) {
     throw new SvgError("SVG subset forbids scripts, style sheets, external resources and <use>/<image> elements");
   }
   if (/<[^>]*\son[a-z]+\s*=/.test(lower)) throw new SvgError("SVG does not allow event handler attributes (on*)");
-  if (/javascript:|data:|https?:|file:|\/\/[a-z]/i.test(lower)) throw new SvgError("SVG does not allow external or data URLs");
+  if (/javascript:|data:|https?:|file:|\/\/[a-z]/i.test(withoutXmlns)) throw new SvgError("SVG does not allow external or data URLs");
   if (/\b(href|xlink:href)\s*=/.test(lower)) throw new SvgError("SVG subset does not allow href / xlink:href references");
   if (/@import|expression\s*\(/.test(lower)) throw new SvgError("SVG does not allow CSS imports or expressions");
 }

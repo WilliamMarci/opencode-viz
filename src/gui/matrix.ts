@@ -13,8 +13,8 @@ export function renderMatrix(spec: MatrixSpec, kit: GuiKit): GuiNode {
   const unit = spec.unit ?? "";
   const [min, max] = heatRange(spec.values.flat(), spec.min, spec.max);
   const showValues = spec.showValues;
-  const cellW = showValues ? 76 : 46;
-  const rowH = showValues ? 28 : 24;
+  const cellW = showValues ? 72 : 44;
+  const rowH = showValues ? 30 : 26;
   const labelW = 108;
   const rowGap = 2;
   const gridW = labelW + 6 + spec.cols.length * (cellW + rowGap);
@@ -25,7 +25,7 @@ export function renderMatrix(spec: MatrixSpec, kit: GuiKit): GuiNode {
       ui.box({ w: cellW, h: rowH, align: "center", justify: "center" }, [
         ui.text(cleanText(col), {
           color: nativeColor("muted", palette),
-          size: 11,
+          size: 12,
           textAlign: "center",
           truncate: true,
           selectable: true,
@@ -54,7 +54,7 @@ export function renderMatrix(spec: MatrixSpec, kit: GuiKit): GuiNode {
             label: help,
           },
           showValues
-            ? [ui.text("–", { color: nativeColor("faint", palette), size: 11, mono: true })]
+            ? [ui.text("–", { color: nativeColor("faint", palette), size: 13, mono: true })]
             : undefined,
         );
       }
@@ -74,7 +74,7 @@ export function renderMatrix(spec: MatrixSpec, kit: GuiKit): GuiNode {
           ? [
               ui.text(valueWithUnit(value, unit), {
                 color: readableInk(fill),
-                size: 11,
+                size: 13,
                 mono: true,
                 tabular: true,
                 textAlign: "center",
@@ -87,7 +87,7 @@ export function renderMatrix(spec: MatrixSpec, kit: GuiKit): GuiNode {
       ui.box({ w: labelW + 6, h: rowH, align: "center" }, [
         ui.text(cleanText(rowLabel), {
           color: nativeColor("text", palette),
-          size: 12,
+          size: 14,
           truncate: true,
           selectable: true,
         }),
@@ -109,7 +109,7 @@ export function renderMatrix(spec: MatrixSpec, kit: GuiKit): GuiNode {
   const legend = ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
     ui.text(`${formatValue(min)}${unit}`, {
       color: nativeColor("muted", palette),
-      size: 11,
+      size: 12,
       tabular: true,
       noWrap: true,
       selectable: true,
@@ -117,7 +117,7 @@ export function renderMatrix(spec: MatrixSpec, kit: GuiKit): GuiNode {
     ui.row({ gap: 2, align: "center", wrap: false }, swatches),
     ui.text(`${formatValue(max)}${unit}`, {
       color: nativeColor("muted", palette),
-      size: 11,
+      size: 12,
       tabular: true,
       noWrap: true,
       selectable: true,

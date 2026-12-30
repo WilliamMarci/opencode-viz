@@ -1,5 +1,5 @@
 import { PALETTES } from "../ansi/palette.ts";
-import { normalizeAnsiToken, parseAnsiColor, type ColorRole, type ColorToken, type RefColor } from "../core/types.ts";
+import { normalizeAnsiToken, parseAnsiColor, type ColorRole, type ColorToken, type PlotBarColor, type RefColor } from "../core/types.ts";
 import type { GuiPalette } from "./host.ts";
 
 export type GuiColorMode = "dark" | "light";
@@ -21,25 +21,54 @@ export const GUI_THEME_TOKENS: Partial<Record<ColorRole, string>> = {
   "on-solid": "text-on-accent",
 };
 
-/** Canonical 16-colour terminal palette for explicit `ansi:*` tokens in a GUI. */
-export const ANSI_HEX = [
-  "#000000",
-  "#cd0000",
-  "#00cd00",
-  "#cdcd00",
-  "#0000ee",
-  "#cd00cd",
-  "#00cdcd",
-  "#e5e5e5",
-  "#7f7f7f",
-  "#ff0000",
-  "#00ff00",
-  "#ffff00",
-  "#5c5cff",
-  "#ff00ff",
-  "#00ffff",
-  "#ffffff",
-] as const;
+/** Vivid 16-colour terminal palettes for explicit `ansi:*` tokens in a GUI. */
+export const ANSI_PALETTES: Record<GuiColorMode, readonly string[]> = {
+  dark: [
+    "#15161e",
+    "#f7768e",
+    "#9ece6a",
+    "#e0af68",
+    "#7aa2f7",
+    "#bb9af7",
+    "#7dcfff",
+    "#c0caf5",
+    "#565f89",
+    "#ff7a93",
+    "#b9f27c",
+    "#ffd479",
+    "#8ab4ff",
+    "#d7a6ff",
+    "#9fe8ff",
+    "#ffffff",
+  ],
+  light: [
+    "#1f2430",
+    "#dc2626",
+    "#16a34a",
+    "#d97706",
+    "#2563eb",
+    "#9333ea",
+    "#0891b2",
+    "#4b5563",
+    "#9ca3af",
+    "#ef4444",
+    "#22c55e",
+    "#eab308",
+    "#3b82f6",
+    "#a855f7",
+    "#06b6d4",
+    "#111827",
+  ],
+};
+
+/** Dark-scheme default kept as a named export for tests and fallbacks. */
+export const ANSI_HEX = ANSI_PALETTES.dark;
+
+function ansiColor(token: string | undefined, palette: GuiPalette): string | undefined {
+  const index = ansiIndex(token ?? "");
+  if (index === undefined) return undefined;
+  return palette[`ansi:${index}`] ?? ANSI_HEX[index];
+}
 
 const REF_ROLE: Record<string, ColorRole> = {
   accent: "accent",
@@ -60,6 +89,9 @@ const REF_ROLE: Record<string, ColorRole> = {
 export function createGuiPalette(mode: GuiColorMode, resolveTheme?: (token: string) => string | undefined): GuiPalette {
   const seed = PALETTES[mode === "light" ? "paper" : "midnight"];
   const palette: GuiPalette = { ...seed };
+  ANSI_PALETTES[mode].forEach((color, index) => {
+    palette[`ansi:${index}`] = color;
+  });
   if (resolveTheme) {
     for (const [role, token] of Object.entries(GUI_THEME_TOKENS)) {
       if (!token) continue;
@@ -100,8 +132,8 @@ function ansiIndex(token: string): number | undefined {
 export function resolveColor(token: ColorToken | undefined, palette: GuiPalette): string {
   if (!token) return palette.text;
   if (token.startsWith("#")) return normalizeHexString(token) ?? palette.text;
-  const ansi = ansiIndex(token);
-  if (ansi !== undefined) return ANSI_HEX[ansi];
+  const ansi = ansiColor(token, palette);
+  if (ansi !== undefined) return ansi;
   return palette[token] ?? palette.text;
 }
 
@@ -112,8 +144,8 @@ export function resolveColor(token: ColorToken | undefined, palette: GuiPalette)
 export function nativeColor(token: ColorToken | undefined, palette: GuiPalette): string {
   if (!token) return "text-base";
   if (token.startsWith("#")) return normalizeHexString(token) ?? palette.text;
-  const ansi = ansiIndex(token);
-  if (ansi !== undefined) return ANSI_HEX[ansi];
+  const ansi = ansiColor(token, palette);
+  if (ansi !== undefined) return ansi;
   const semantic = GUI_THEME_TOKENS[token as ColorRole];
   if (semantic) return semantic;
   return palette[token] ?? palette.text;
@@ -121,11 +153,18 @@ export function nativeColor(token: ColorToken | undefined, palette: GuiPalette):
 
 /** Reference-line colours accept semantic names, ANSI tokens, or the plot palette aliases. */
 export function resolveRefColor(color: RefColor | string, palette: GuiPalette): string {
-  const ansi = ansiIndex(color);
-  if (ansi !== undefined) return ANSI_HEX[ansi];
+  const ansi = ansiColor(color, palette);
+  if (ansi !== undefined) return ansi;
   const role = REF_ROLE[color];
   if (role) return palette[role] ?? palette.warning;
   return palette.warning;
+}
+
+/** Resolve a per-bar plot colour (palette alias, semantic role, ansi:* or #hex). */
+export function resolvePlotBarColor(color: PlotBarColor | undefined, fallback: ColorToken, palette: GuiPalette): string {
+  if (!color) return resolveColor(fallback, palette);
+  if (color.startsWith("#")) return resolveColor(color as ColorToken, palette);
+  return resolveRefColor(color as RefColor, palette);
 }
 
 export function hexToRgb(color: string): [number, number, number] | undefined {

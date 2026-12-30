@@ -130,7 +130,7 @@ export function resolveDocSvgSources(doc: VizDocument, resolver: SvgSourceResolv
       return item;
     }
     changed = true;
-    const resolved: SvgSpec = { ...item, svg: state.text, src: undefined };
+    const resolved: SvgSpec = { ...item, svg: state.text, src: undefined, sourcePath: item.sourcePath ?? item.src };
     return resolved;
   });
   return { doc: changed ? { ...doc, items } : doc, pending, errors };

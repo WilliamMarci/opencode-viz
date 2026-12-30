@@ -5,6 +5,36 @@ import { svgAspect, svgImageNode } from "./images.ts";
 import { nativeColor } from "./palette.ts";
 import { normalizeSvgForGui } from "./svg-normalize.ts";
 
+function withCopyPath(node: GuiNode, spec: SvgSpec, kit: GuiKit): GuiNode {
+  const sourcePath = spec.sourcePath;
+  if (!sourcePath || !kit.copySvgPath) return node;
+  const { ui, palette } = kit;
+  const icon = ui.icon?.("copy", { size: 16, color: nativeColor("text", palette) }) ??
+    ui.text("⧉", { color: nativeColor("text", palette), size: 14, weight: "semibold" });
+  const button = ui.box(
+    {
+      key: "copy-svg-path",
+      w: 28,
+      h: 28,
+      radius: 6,
+      align: "center",
+      justify: "center",
+      role: "button",
+      label: "Copy path",
+      help: `Copy path: ${sourcePath}`,
+      helpSide: "left",
+      cursor: "pointer",
+      fill: "surface-2",
+      hover: "surface-hover",
+      press: "surface-press",
+      pin: { top: 8, right: 8 },
+      onPress: () => kit.copySvgPath?.(sourcePath),
+    },
+    [icon],
+  );
+  return ui.box({ w: "full", key: "svg-with-copy", hoverGroup: true }, [node, button]);
+}
+
 export function renderSvgComponent(spec: SvgSpec, kit: GuiKit): GuiNode {
   const { ui, palette } = kit;
   if (!spec.svg) {
@@ -30,7 +60,7 @@ export function renderSvgComponent(spec: SvgSpec, kit: GuiKit): GuiNode {
   }
   if (image) {
     const pending = [...new Set(externalText.map((text) => cleanText(text)).filter(Boolean))];
-    if (pending.length === 0) return image;
+    if (pending.length === 0) return withCopyPath(image, spec, kit);
     const labels = ui.row({ w: "full", gap: 6, wrap: true, align: "center", role: "group", label: "SVG labels" }, [
       ui.text("Labels", { color: nativeColor("faint", palette), size: 11, weight: "medium", noWrap: true }),
       ...pending.map((text) =>
@@ -39,7 +69,7 @@ export function renderSvgComponent(spec: SvgSpec, kit: GuiKit): GuiNode {
         ]),
       ),
     ]);
-    return ui.col({ w: "full", gap: 6 }, [image, labels]);
+    return withCopyPath(ui.col({ w: "full", gap: 6 }, [image, labels]), spec, kit);
   }
 
   return ui.col({ w: "full", gap: 4, fill: "surface-1", radius: 8, pad: 10 }, [

@@ -2,6 +2,7 @@ import { compileExpression } from "../core/expr.ts";
 import { clamp, formatTick, formatValue, niceStep, niceTicks } from "../core/scale.ts";
 import {
   SCATTER_MARKERS,
+  type FillTexture,
   type ErrorSpec,
   type PlotSeries,
   type PlotSpec,
@@ -10,12 +11,32 @@ import {
 } from "../core/types.ts";
 import { cleanText, hasUnsupportedSvgGlyphs, seriesRole } from "./common.ts";
 import type { GuiPalette } from "./host.ts";
-import { resolveRefColor } from "./palette.ts";
+import { resolvePlotBarColor, resolveRefColor } from "./palette.ts";
 import { escapeXml, fmt, svgDocument, svgLine, svgText } from "./svg-util.ts";
+
+export interface BarLabelLayout {
+  labels: string[];
+  /** Plot-area offsets as percentages of the full 720-unit SVG width. */
+  leftPct: number;
+  rightPct: number;
+}
+
+export interface BarHoverLayout {
+  /** Native tooltip text per category slot. */
+  tooltips: string[];
+  leftPct: number;
+  rightPct: number;
+  topPct: number;
+  heightPct: number;
+}
 
 export interface PlotSvg {
   svg: string;
   aspect: number;
+  /** Present when bar category labels must be drawn by native UI nodes under the chart. */
+  barLabelLayout?: BarLabelLayout;
+  /** Native hover overlay geometry and tooltip strings for vertical bar charts. */
+  barHoverLayout?: BarHoverLayout;
 }
 
 interface AxisFns {
@@ -694,8 +715,282 @@ function boxSvg(spec: PlotSpec, palette: GuiPalette): PlotSvg {
   return { svg: svgDocument(width, height, body.join(""), label), aspect: width / height };
 }
 
+
+const BAR_TEXTURE_OPACITY: Record<FillTexture, number> = {
+  auto: 0.84,
+  solid: 0.9,
+  shaded: 0.66,
+  soft: 0.46,
+  light: 0.28,
+};
+
+function rotatedSvgText(
+  x: number,
+  y: number,
+  text: string,
+  angle: number,
+  options: { fill: string; size?: number; anchor?: "start" | "middle" | "end"; weight?: number },
+): string {
+  const attrs = [
+    `x="${fmt(x)}"`,
+    `y="${fmt(y)}"`,
+    `transform="rotate(${fmt(angle)} ${fmt(x)} ${fmt(y)})"`,
+    `fill="${escapeXml(options.fill)}"`,
+    options.size ? `font-size="${fmt(options.size)}"` : "",
+    options.anchor ? `text-anchor="${options.anchor}"` : "",
+    options.weight ? `font-weight="${escapeXml(String(options.weight))}"` : "",
+  ].filter(Boolean);
+  return `<text ${attrs.join(" ")}>${escapeXml(text)}</text>`;
+}
+
+function barSvg(spec: PlotSpec, palette: GuiPalette): PlotSvg {
+  const labels = spec.labels ?? [];
+  const series = spec.series.filter(
+    (entry) => entry.kind === "bar" && Array.isArray(entry.barValues) && entry.barValues.length === labels.length,
+  );
+  const n = Math.max(1, labels.length);
+  const m = Math.max(1, series.length);
+
+  let dataMin = 0;
+  let dataMax = 0;
+  let hasAny = false;
+  for (const entry of series) {
+    for (const value of entry.barValues ?? []) {
+      if (value === null || !Number.isFinite(value)) continue;
+      hasAny = true;
+      dataMin = Math.min(dataMin, value);
+      dataMax = Math.max(dataMax, value);
+    }
+  }
+  if (!hasAny) dataMax = 1;
+
+  let yLo: number;
+  let yHi: number;
+  let ticks: Tick[];
+  if (spec.yRange) {
+    [yLo, yHi] = spec.yRange;
+    ticks = buildTicks("linear", yLo, yHi, 5);
+  } else {
+    const set = niceTicks(dataMin, dataMax, 5, { includeZero: true });
+    yLo = set.lo;
+    yHi = set.hi;
+    ticks = set.ticks.map((value) => ({ value, label: formatTick(value, set.step) }));
+  }
+  if (!(yHi > yLo)) yHi = yLo + 1;
+
+  const width = 720;
+  const left = 62;
+  const right = 26;
+  const top = 18;
+  const plotW = width - left - right;
+  const labelsInSvg = labels.every((label) => !hasUnsupportedSvgGlyphs(label));
+  const slotW = plotW / n;
+  const hasNegative = dataMin < 0;
+  const showValueLabels = spec.showValues === true;
+  const svgLabelPlans = labelsInSvg
+    ? labels.map((label) => {
+        const text = cleanText(label);
+        let units = 0;
+        for (const ch of Array.from(text)) units += /\s/.test(ch) ? 3 : 6;
+        const mode = units <= Math.max(8, slotW - 4)
+          ? "horizontal"
+          : units > Math.max(32, slotW * 1.9 - 4)
+            ? "vertical"
+            : "tilt";
+        return { text, units, mode } as const;
+      })
+    : [];
+  const svgBottom = svgLabelPlans.reduce((max, plan) => {
+    const tilt = Math.sin((35 * Math.PI) / 180);
+    if (plan.mode === "horizontal") return Math.max(max, 28);
+    if (plan.mode === "tilt") return Math.max(max, 12 + plan.units * tilt + 14);
+    return Math.max(max, 10 + plan.units + 8);
+  }, 28);
+  const bottom = !labelsInSvg ? (showValueLabels && hasNegative ? 24 : 10) : svgBottom;
+  const plotH = clamp(spec.height * 22, 132, 396);
+  const height = top + plotH + bottom;
+  const axisBottom = top + plotH;
+  const yOf = (value: number): number => top + (1 - (value - yLo) / (yHi - yLo)) * plotH;
+  const baselineValue = clamp(0, yLo, yHi);
+  const baselineY = clamp(yOf(baselineValue), top, axisBottom);
+  const xOfCategory = (value: number): number =>
+    left + ((clamp(value, -0.5, n - 0.5) + 0.5) / n) * plotW;
+
+  const body: string[] = [];
+  const data: string[] = [];
+  const valueLabels: string[] = [];
+
+  for (const tick of ticks) {
+    if (tick.value < yLo - 1e-9 || tick.value > yHi + 1e-9) continue;
+    const y = yOf(tick.value);
+    body.push(svgLine(left, y, left + plotW, y, palette.grid, 1, undefined, 0.5));
+  }
+
+  // Reference lines below bars.
+  for (const ref of spec.refs) {
+    const color = resolveRefColor(ref.color, palette);
+    const dash = refDash(ref);
+    if (ref.axis === "x") {
+      if (ref.value < -0.5 || ref.value > n - 0.5) continue;
+      const x = xOfCategory(ref.value);
+      body.push(svgLine(x, top, x, axisBottom, color, 1.5, dash, 0.9));
+    } else {
+      if (ref.value < yLo || ref.value > yHi) continue;
+      const y = yOf(ref.value);
+      body.push(svgLine(left, y, left + plotW, y, color, 1.5, dash, 0.9));
+    }
+  }
+
+  // Bars: width scales with available plot width and category count.
+  let groupW = Math.min(64, Math.max(2, slotW * 0.62));
+  if (groupW < m * 2) groupW = Math.min(slotW, m * 2);
+  groupW = Math.min(groupW, Math.max(1, slotW - 2));
+  const innerGap = m > 1 && groupW >= m * 2 + (m - 1) ? Math.min(4, Math.max(1, groupW * 0.06)) : 0;
+  const barW = Math.max(1, (groupW - innerGap * (m - 1)) / m);
+  const usedW = barW * m + innerGap * (m - 1);
+
+  for (let i = 0; i < n; i++) {
+    const centerX = left + (i + 0.5) * slotW;
+    const groupStart = centerX - usedW / 2;
+    for (let si = 0; si < m; si++) {
+      const raw = series[si].barValues?.[i];
+      if (raw === null || raw === undefined || !Number.isFinite(raw)) continue;
+      const value = clamp(raw, yLo, yHi);
+      const yValue = yOf(value);
+      const rectY = Math.min(yValue, baselineY);
+      const rectH = Math.max(1, Math.abs(yValue - baselineY));
+      const x = groupStart + si * (barW + innerGap);
+      const color = resolvePlotBarColor(
+        series[si].barColors?.[i] ?? spec.barColors?.[i],
+        seriesRole(si),
+        palette,
+      );
+      const texture: FillTexture =
+        series[si].barTextures?.[i] ?? spec.barTextures?.[i] ?? "auto";
+      const opacity = BAR_TEXTURE_OPACITY[texture] ?? BAR_TEXTURE_OPACITY.auto;
+      const rx = barW >= 6 ? 2 : 0;
+      data.push(
+        `<rect x="${fmt(x)}" y="${fmt(rectY)}" width="${fmt(Math.max(1, barW))}" height="${fmt(rectH)}"` +
+          `${rx ? ` rx="${rx}"` : ""} fill="${escapeXml(color)}" fill-opacity="${fmt(opacity)}" />`,
+      );
+      const valueText = formatValue(raw);
+      if (showValueLabels && barW >= Math.max(12, valueText.length * 5.2)) {
+        const cx = x + barW / 2;
+        if (raw < 0) {
+          valueLabels.push(svgText(cx, rectY + rectH + 12, valueText, { fill: color, size: 10, weight: 600, anchor: "middle" }));
+        } else {
+          valueLabels.push(svgText(cx, rectY - 4, valueText, { fill: color, size: 10, weight: 600, anchor: "middle" }));
+        }
+      }
+    }
+  }
+
+  // Reference labels and annotations above bars.
+  for (const ref of spec.refs) {
+    if (!ref.label) continue;
+    const color = resolveRefColor(ref.color, palette);
+    const label = truncateLabel(ref.label, 40);
+    if (!label || hasUnsupportedSvgGlyphs(label)) continue;
+    if (ref.axis === "x") {
+      if (ref.value < -0.5 || ref.value > n - 0.5) continue;
+      const x = clamp(xOfCategory(ref.value) + 4, left + 2, left + plotW - 6);
+      data.push(svgText(x, top + 12, label, { fill: color, size: 10, weight: 600 }));
+    } else {
+      if (ref.value < yLo || ref.value > yHi) continue;
+      const y = clamp(yOf(ref.value) - 4, top + 10, axisBottom - 2);
+      data.push(svgText(left + plotW - 4, y, label, { fill: color, size: 10, weight: 600, anchor: "end" }));
+    }
+  }
+  for (const note of spec.annotations) {
+    if (note.x < -0.5 || note.x > n - 0.5 || note.y < yLo || note.y > yHi) continue;
+    if (hasUnsupportedSvgGlyphs(note.text)) continue;
+    const x = clamp(xOfCategory(note.x) + 4, left + 2, left + plotW - 6);
+    const y = clamp(yOf(note.y) - 4, top + 10, axisBottom - 2);
+    data.push(svgText(x, y, truncateLabel(note.text, 60), { fill: palette.text, size: 11, weight: 500 }));
+  }
+
+  const clipId = "viz-plot-clip";
+  body.push(`<defs><clipPath id="${clipId}"><rect x="${fmt(left)}" y="${fmt(top)}" width="${fmt(plotW)}" height="${fmt(plotH)}" /></clipPath></defs>`);
+  body.push(`<g clip-path="url(#${clipId})">${data.join("")}</g>`);
+
+  // Axes.
+  body.push(svgLine(left, top, left, axisBottom, palette.border, 1));
+  body.push(svgLine(left, axisBottom, left + plotW, axisBottom, palette.border, 1));
+  if (baselineY < axisBottom - 0.5) {
+    body.push(svgLine(left, baselineY, left + plotW, baselineY, palette.border, 1));
+  }
+  // Value labels sit above each bar (or below negative bars), outside the plot clip.
+  body.push(...valueLabels);
+
+  for (const tick of ticks) {
+    if (tick.value < yLo - 1e-9 || tick.value > yHi + 1e-9) continue;
+    const y = yOf(tick.value);
+    body.push(svgLine(left - 4, y, left, y, palette.axis, 1));
+    body.push(svgText(left - 8, y, tick.label, { fill: palette.muted, size: 10, anchor: "end", baseline: "central" }));
+  }
+
+  if (labelsInSvg) {
+    const tilt = Math.sin((35 * Math.PI) / 180);
+    for (let i = 0; i < n; i++) {
+      const plan = svgLabelPlans[i];
+      if (!plan.text) continue;
+      const centerX = left + (i + 0.5) * slotW;
+      if (plan.mode === "vertical") {
+        // Latin labels read bottom-to-top, rotated -90° around the anchor.
+        body.push(rotatedSvgText(centerX, axisBottom + 10, plan.text, -90, { fill: palette.muted, size: 11, anchor: "end" }));
+      } else if (plan.mode === "tilt") {
+        const y = axisBottom + 12 + (plan.units * tilt) / 2 + 6;
+        body.push(rotatedSvgText(centerX, y, plan.text, -35, { fill: palette.muted, size: 11, anchor: "middle" }));
+      } else {
+        body.push(
+          svgText(centerX, axisBottom + 18, plan.text, {
+            fill: palette.muted,
+            size: 11,
+            anchor: "middle",
+          }),
+        );
+      }
+    }
+  }
+
+  const names = series.filter((entry) => entry.name).map((entry) => entry.name as string);
+  const label = `Bar chart${names.length ? `: ${names.join(", ")}` : ""}`;
+  const tooltips = labels.map((entry, index) => {
+    const parts = [cleanText(entry) || `#${index + 1}`];
+    for (const seriesEntry of series) {
+      const rawValue = seriesEntry.barValues?.[index];
+      if (rawValue === null || rawValue === undefined || !Number.isFinite(rawValue)) continue;
+      const seriesName = cleanText(seriesEntry.name ?? "");
+      const value = formatValue(rawValue);
+      parts.push(seriesName ? `${seriesName} ${value}` : value);
+    }
+    return parts.join(" · ");
+  });
+  return {
+    svg: svgDocument(width, height, body.join(""), label),
+    aspect: width / height,
+    ...(labelsInSvg
+      ? {}
+      : {
+          barLabelLayout: {
+            labels: labels.map((entry) => cleanText(entry)),
+            leftPct: (left / width) * 100,
+            rightPct: (right / width) * 100,
+          },
+        }),
+    barHoverLayout: {
+      tooltips,
+      leftPct: (left / width) * 100,
+      rightPct: (right / width) * 100,
+      topPct: (top / height) * 100,
+      heightPct: (plotH / height) * 100,
+    },
+  };
+}
+
 /** Render any complex plot as self-contained SVG for `Images.FromSvg`. */
 export function plotToSvg(spec: PlotSpec, palette: GuiPalette): PlotSvg {
   if (spec.kind === "box") return boxSvg(spec, palette);
+  if (spec.kind === "bar") return barSvg(spec, palette);
   return cartesianSvg(spec, palette);
 }

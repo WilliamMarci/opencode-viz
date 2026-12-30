@@ -11,11 +11,12 @@ import {
   type SvgTexture,
 } from "../types.ts";
 import { sanitizeText, textWidth, truncateText } from "../width.ts";
+import { svgSizeClass, type SvgSizeClass as SizeClass } from "./size.ts";
 import { SvgError, parseSvg, type SvgElement } from "./parse.ts";
 import { parsePath, type Pt, type SubPath } from "./path.ts";
 
 type Matrix = [number, number, number, number, number, number];
-type SizeClass = "small" | "normal" | "large" | "huge";
+
 
 const IDENTITY: Matrix = [1, 0, 0, 1, 0, 0];
 
@@ -193,6 +194,21 @@ function flushNumber(value: unknown): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+function lengthAttr(attrs: Record<string, string>, name: string, fallback: number | undefined, reference: number): number {
+  const raw = attrs[name];
+  if (raw === undefined) {
+    if (fallback !== undefined) return fallback;
+    throw new SvgError(`Missing attribute ${name}`);
+  }
+  const trimmed = raw.trim();
+  if (trimmed.endsWith("%")) {
+    const n = Number(trimmed.slice(0, -1));
+    if (Number.isFinite(n)) return (n / 100) * reference;
+    throw new SvgError(`Attribute ${name} is not a valid percentage: ${raw}`);
+  }
+  return numberAttr(attrs, name, fallback);
+}
+
 function childCtx(parent: Ctx, el: SvgElement): Ctx {
   const style = parseStyleAttr(el.attrs.style);
   const get = (key: string): string | undefined => style[key] ?? el.attrs[key];
@@ -258,7 +274,7 @@ function childCtx(parent: Ctx, el: SvgElement): Ctx {
   return ctx;
 }
 
-function shapePoints(el: SvgElement, ctx: Ctx): { paths: SubPath[]; points: Pt[] } {
+function shapePoints(el: SvgElement, ctx: Ctx, viewW: number, viewH: number): { paths: SubPath[]; points: Pt[] } {
   const a = el.attrs;
   const transform = (paths: SubPath[]): SubPath[] =>
     paths.map((p) => ({ closed: p.closed, points: p.points.map(([x, y]) => applyMatrix(ctx.matrix, x, y)) }));
@@ -280,13 +296,13 @@ function shapePoints(el: SvgElement, ctx: Ctx): { paths: SubPath[]; points: Pt[]
       };
     }
     case "rect": {
-      const x = numberAttr(a, "x", 0);
-      const y = numberAttr(a, "y", 0);
-      const w = numberAttr(a, "width");
-      const h = numberAttr(a, "height");
+      const x = lengthAttr(a, "x", 0, viewW);
+      const y = lengthAttr(a, "y", 0, viewH);
+      const w = lengthAttr(a, "width", undefined, viewW);
+      const h = lengthAttr(a, "height", undefined, viewH);
       if (!(w > 0) || !(h > 0)) throw new SvgError("rect requires positive width and height");
-      const rxRaw = a.rx !== undefined ? numberAttr(a, "rx") : a.ry !== undefined ? numberAttr(a, "ry") : 0;
-      const ryRaw = a.ry !== undefined ? numberAttr(a, "ry") : rxRaw;
+      const rxRaw = a.rx !== undefined ? lengthAttr(a, "rx", 0, viewW) : a.ry !== undefined ? lengthAttr(a, "ry", 0, viewH) : 0;
+      const ryRaw = a.ry !== undefined ? lengthAttr(a, "ry", 0, viewH) : rxRaw;
       const rx = Math.max(0, Math.min(Math.abs(rxRaw), w / 2));
       const ry = Math.max(0, Math.min(Math.abs(ryRaw), h / 2));
       let pts: Pt[];
@@ -463,9 +479,23 @@ export function renderSvg(spec: SvgSpec, requestedWidth: number): CellBuffer {
   if (!spec.svg) throw new SvgError("SVG file not loaded yet: resolve src in the TUI/preview adapter before rendering");
   const doc = parseSvg(spec.svg);
   const [vbX, vbY, vbW, vbH] = doc.viewBox;
+  // Use the shorter side so label sizes stay readable for wide, square and tall viewBoxes alike.
+  const sizeRef = Math.min(vbW, vbH);
   const titleH = spec.title ? 1 : 0;
-  let targetCols = Math.min(width, spec.cols ?? width);
-  targetCols = Math.max(4, targetCols);
+  // Auto-size to roughly 40–60% of the available line width (chosen from aspect),
+  // enforce min/max columns and keep a 2-column edge margin. An explicit spec.cols overrides.
+  const SIDE_MARGIN = 2;
+  const MIN_AUTO_COLS = 8;
+  const MAX_AUTO_COLS = 96;
+  const maxFit = Math.max(1, width - SIDE_MARGIN * 2);
+  const aspect = vbW / vbH;
+  const preferredRatio = aspect >= 1.5 ? 0.6 : aspect <= 0.75 ? 0.4 : 0.5;
+  const autoCols = Math.max(
+    Math.min(MIN_AUTO_COLS, maxFit),
+    Math.min(Math.min(MAX_AUTO_COLS, maxFit), Math.round(width * preferredRatio)),
+  );
+  const requestedCols = spec.cols ?? autoCols;
+  let targetCols = Math.min(width, Math.max(4, requestedCols));
   const rowCap = Math.max(3, Math.min(80, spec.height ?? 40));
   let scale = (targetCols * 2) / vbW;
   let rows = Math.max(1, Math.ceil((vbH * scale) / 4));
@@ -492,7 +522,7 @@ export function renderSvg(spec: SvgSpec, requestedWidth: number): CellBuffer {
     opacity: 1,
     fillOpacity: 1,
     strokeOpacity: 1,
-    fontSize: Math.max(1, vbH * 0.09),
+    fontSize: Math.max(1, sizeRef * 0.09),
     fontWeight: "normal",
     anchor: "start",
     arrowEnd: false,
@@ -577,8 +607,7 @@ export function renderSvg(spec: SvgSpec, requestedWidth: number): CellBuffer {
     const pixel = toPixel(px, py);
     const textColor = resolvePaint(ctx.fill && ctx.fill !== "none" ? ctx.fill : "currentcolor") ?? "text";
     const bgColor = resolvePaint(ctx.background);
-    const size: SizeClass =
-      ctx.sizeClass ?? ((ratio) => (ratio <= 0.065 ? "small" : ratio <= 0.13 ? "normal" : ratio <= 0.22 ? "large" : "huge"))(ctx.fontSize / vbH);
+    const size: SizeClass = ctx.sizeClass ?? svgSizeClass(ctx.fontSize / sizeRef);
     const sized = sizedText(raw, size);
     const style: CellStyle = { fg: textColor, bg: bgColor ?? undefined };
     if (ctx.fontWeight === "bold" || sized.bold) style.bold = true;
@@ -612,7 +641,7 @@ export function renderSvg(spec: SvgSpec, requestedWidth: number): CellBuffer {
       paintText(numberAttr(el.attrs, "x", 0), numberAttr(el.attrs, "y", 0), raw, ctx);
       return;
     }
-    const geometry = shapePoints(el, ctx);
+    const geometry = shapePoints(el, ctx, vbW, vbH);
     const fillToken = resolvePaint(ctx.fill);
     if (fillToken && geometry.paths.length > 0) {
       paintFill(geometry.paths, ctx, ctx.texture ?? spec.texture ?? "density", fillToken);

@@ -8,6 +8,9 @@ import type {
   ColorRole,
   ColorToken,
   ErrorSpec,
+  FillColor,
+  FillTexture,
+  PlotBarColor,
   PlotSeries,
   PlotSpec,
   PlotStyle,
@@ -15,7 +18,15 @@ import type {
   ReferenceLine,
 } from "../types.ts";
 import { sanitizeText, textWidth, truncateText } from "../width.ts";
-import { STYLE, drawTitle, renderLegend, seriesRole, type LegendEntry } from "./common.ts";
+import {
+  STYLE,
+  drawTitle,
+  fillColorRole,
+  fillTextureGlyph,
+  renderLegend,
+  seriesRole,
+  type LegendEntry,
+} from "./common.ts";
 
 interface Tick {
   value: number;
@@ -254,7 +265,7 @@ function renderCartesian(spec: PlotSpec, width: number): CellBuffer {
   const isMinimal = style === "minimal";
   const axisHeavy = style === "bold";
   const showGrid = style === "classic" || style === "frame";
-  const ph = spec.height;
+  let ph = spec.height;
   const tx = makeAxis(spec.xScale);
   const ty = makeAxis(spec.yScale);
   const thick = style === "bold";
@@ -975,9 +986,446 @@ function compactPlot(spec: PlotSpec, width: number): CellBuffer {
   return CellBuffer.stack(width, rows, 0);
 }
 
+
+// ---------------------------------------------------------------------------
+// Categorical vertical bars (kind: "bar")
+// ---------------------------------------------------------------------------
+
+function tuiBarColor(color: PlotBarColor | undefined, fallback: ColorToken): ColorToken {
+  if (!color) return fallback;
+  if (
+    color === "blue" ||
+    color === "green" ||
+    color === "amber" ||
+    color === "red" ||
+    color === "violet" ||
+    color === "cyan"
+  ) {
+    return fillColorRole({ color: color as FillColor, texture: "auto", thickness: 1 }, 0);
+  }
+  return color as ColorToken;
+}
+
+function categoryBarSeries(spec: PlotSpec): PlotSeries[] {
+  const labels = spec.labels ?? [];
+  return spec.series.filter(
+    (entry) => entry.kind === "bar" && Array.isArray(entry.barValues) && entry.barValues.length === labels.length,
+  );
+}
+
+function compactCategoryBars(spec: PlotSpec, width: number): CellBuffer {
+  const rows: CellBuffer[] = [];
+  if (spec.title) {
+    const titleRow = new CellBuffer(width, 1);
+    drawTitle(titleRow, 0, spec.title, width);
+    rows.push(titleRow);
+  }
+  const labels = spec.labels ?? [];
+  const series = categoryBarSeries(spec);
+  labels.forEach((label, i) => {
+    const row = new CellBuffer(width, 1);
+    const values = series
+      .map((entry) => {
+        const value = entry.barValues?.[i];
+        return value === null || value === undefined ? "–" : formatValue(value);
+      })
+      .join(" / ");
+    const shown = truncateText(spec.showValues ? `${sanitizeText(label)}: ${values}` : sanitizeText(label), width, "…");
+    row.putText(0, 0, shown, STYLE.muted, width);
+    rows.push(row);
+  });
+  return CellBuffer.stack(width, rows, 0);
+}
+
+function renderCategoryBars(spec: PlotSpec, requestedWidth: number): CellBuffer {
+  const width = Math.max(1, Math.floor(requestedWidth));
+  const labels = spec.labels ?? [];
+  const series = categoryBarSeries(spec);
+  if (labels.length === 0 || series.length === 0) return compactPlot(spec, width);
+  if (width < 24) return compactCategoryBars(spec, width);
+
+  const style = spec.style;
+  const isFrame = style === "frame";
+  const isMinimal = style === "minimal";
+  const axisHeavy = style === "bold";
+  const showGrid = style === "classic" || style === "frame";
+  let ph = spec.height;
+
+  // ---- y domain (always includes zero unless yRange overrides it) ----
+  let dataMin = 0;
+  let dataMax = 0;
+  let hasAny = false;
+  for (const entry of series) {
+    for (const value of entry.barValues ?? []) {
+      if (value === null || !Number.isFinite(value)) continue;
+      hasAny = true;
+      dataMin = Math.min(dataMin, value);
+      dataMax = Math.max(dataMax, value);
+    }
+  }
+  if (!hasAny) dataMax = 1;
+  const yTarget = clamp(Math.floor(ph / 2), 2, 5);
+  let yLo: number;
+  let yHi: number;
+  let yTicks: Tick[];
+  if (spec.yRange) {
+    [yLo, yHi] = spec.yRange;
+    const yt = linearTicks(yLo, yHi, yTarget);
+    yTicks = makeTicks(yt.ticks, yt.step);
+  } else {
+    const scale = niceTicks(dataMin, dataMax, yTarget, { includeZero: true });
+    yLo = scale.lo;
+    yHi = scale.hi;
+    yTicks = makeTicks(scale.ticks, scale.step);
+  }
+  if (!(yHi > yLo)) yHi = yLo + 1;
+
+  // Snap the chart row count so every grid tick lands on an equally spaced row.
+  if (yTicks.length >= 2) {
+    const tickStep = Math.abs(yTicks[1].value - yTicks[0].value);
+    const span = yHi - yLo;
+    if (tickStep > 0 && span > 0) {
+      const unitsPerTick = span / tickStep;
+      const targetRows = ph - 1;
+      let bestRows = targetRows;
+      let bestError = Number.POSITIVE_INFINITY;
+      for (let rowsPerTick = 1; rowsPerTick <= 12; rowsPerTick++) {
+        const exact = unitsPerTick * rowsPerTick;
+        const rowsTotal = Math.round(exact);
+        if (Math.abs(exact - rowsTotal) > 1e-6 || rowsTotal < 1) continue;
+        const error = Math.abs(rowsTotal - targetRows);
+        if (error < bestError) {
+          bestError = error;
+          bestRows = rowsTotal;
+        }
+      }
+      ph = bestRows + 1;
+    }
+  }
+
+  // ---- margins ----
+  let yLabels = yTicks.map((t) => truncateText(t.label, 8, "…"));
+  let maxYLabelW = isMinimal ? 0 : Math.max(1, ...yLabels.map((l) => textWidth(l)));
+  let plotStartX = 0;
+  let frameX = 0;
+  let plotW = 0;
+  const computeMargins = (): void => {
+    if (isMinimal) {
+      plotStartX = 0;
+      plotW = width;
+    } else if (isFrame) {
+      frameX = maxYLabelW + 1;
+      plotStartX = frameX + 1;
+      plotW = width - plotStartX - 1;
+    } else {
+      plotStartX = maxYLabelW + 2;
+      plotW = width - plotStartX;
+    }
+  };
+  computeMargins();
+  if (!isMinimal && plotW < 12) {
+    const first = yTicks[0];
+    const last = yTicks[yTicks.length - 1];
+    yTicks = first && last && first !== last ? [first, last] : yTicks.slice(0, 1);
+    yLabels = yTicks.map((t) => truncateText(t.label, 6, "…"));
+    maxYLabelW = Math.max(1, ...yLabels.map((l) => textWidth(l)));
+    computeMargins();
+  }
+  if (plotW < 10) return compactCategoryBars(spec, width);
+
+  const yRowAt = (value: number): number => Math.round((1 - (value - yLo) / (yHi - yLo)) * (ph - 1));
+  const yLabelRowAt = (value: number): number => clamp(yRowAt(clamp(value, yLo, yHi)), 0, ph - 1);
+  const n = labels.length;
+  const m = series.length;
+  // Use an equal integer slot width for every category so bars, gaps and labels
+  // stay evenly spaced even when plotW is not divisible by n. Any leftover
+  // columns are split as equal padding on both sides.
+  const slotW = Math.floor(plotW / n);
+  if (slotW < 1) return compactCategoryBars(spec, width);
+  const usableW = slotW * n;
+  const chartX = Math.floor((plotW - usableW) / 2);
+  const categoryCol = (value: number): number =>
+    clamp(
+      chartX + clamp(Math.round(((clamp(value, -0.5, n - 0.5) + 0.5) / n) * usableW), 0, usableW - 1),
+      0,
+      plotW - 1,
+    );
+  const outerGap = slotW >= 10 ? 2 : slotW >= 4 ? 1 : 0;
+  const maxGroup = Math.min(16, Math.max(1, slotW - outerGap));
+  let groupW = Math.max(1, Math.min(maxGroup, Math.round(slotW * 0.62)));
+  if (groupW < m * 2) groupW = Math.min(slotW, Math.max(1, m * 2));
+  const innerGap = m > 1 && groupW >= m * 2 + (m - 1) ? 1 : 0;
+  const barW = Math.max(1, Math.floor((groupW - innerGap * (m - 1)) / m));
+  const usedW = Math.min(slotW, barW * m + innerGap * (m - 1));
+
+  // ---- assemble ----
+  const rows: CellBuffer[] = [];
+  if (spec.title) {
+    const titleRow = new CellBuffer(width, 1);
+    drawTitle(titleRow, 0, spec.title, width);
+    rows.push(titleRow);
+  }
+  if (spec.yLabel) {
+    const yLabelRow = new CellBuffer(width, 1);
+    yLabelRow.putText(0, 0, sanitizeText(spec.yLabel), STYLE.muted, width);
+    rows.push(yLabelRow);
+  }
+
+  const chart = new CellBuffer(plotW, ph);
+  if (showGrid) {
+    const seenRows = new Set<number>();
+    for (const tick of yTicks) {
+      const row = yRowAt(tick.value);
+      if (row < 0 || row >= ph || seenRows.has(row)) continue;
+      seenRows.add(row);
+      for (let c = 0; c < plotW; c++) {
+        const existing = chart.get(c, row);
+        if (!existing || existing.ch === " ") chart.put(c, row, "·", STYLE.grid);
+      }
+    }
+  }
+
+  const baseline = clamp(0, yLo, yHi);
+  const baselineRow = clamp(Math.round((1 - (baseline - yLo) / (yHi - yLo)) * (ph - 1)), 0, ph - 1);
+  if (baselineRow > 0 && baselineRow < ph - 1) chart.hline(0, baselineRow, plotW, "─", STYLE.axis);
+
+  // Reference lines sit below the bars.
+  for (const ref of spec.refs) {
+    const role = refColorToken(ref.color);
+    if (ref.axis === "x") {
+      if (ref.value < -0.5 || ref.value > n - 0.5) continue;
+      const col = categoryCol(ref.value);
+      const glyph = ref.line === "solid" ? "│" : ref.line === "dotted" ? "┊" : "┆";
+      chart.vline(col, 0, ph, glyph, { fg: role });
+    } else {
+      if (ref.value < yLo || ref.value > yHi) continue;
+      const row = yRowAt(ref.value);
+      if (row < 0 || row >= ph) continue;
+      const glyph = ref.line === "solid" ? "─" : ref.line === "dotted" ? "┈" : "┄";
+      chart.hline(0, row, plotW, glyph, { fg: role });
+    }
+  }
+
+  // Bars: uniform global group/bar width keeps every category visually even.
+  // Vertical coordinates use the same scale as tick rows (centres at row + 0.5)
+  // so bar tops/bottoms line up with horizontal gridlines and the zero line.
+  const span = yHi - yLo;
+  const rowCoord = (value: number): number =>
+    (1 - (clamp(value, yLo, yHi) - yLo) / span) * (ph - 1) + 0.5;
+  const baselineCoord = rowCoord(baseline);
+  for (let i = 0; i < n; i++) {
+    const slotStart = chartX + i * slotW;
+    const groupStart = slotStart + Math.max(0, Math.floor((slotW - usedW) / 2));
+    for (let si = 0; si < m; si++) {
+      const rawValue = series[si].barValues?.[i];
+      if (rawValue === null || rawValue === undefined || !Number.isFinite(rawValue)) continue;
+      const value = clamp(rawValue, yLo, yHi);
+      const valueCoord = rowCoord(value);
+      if (!(Math.abs(valueCoord - baselineCoord) > 1e-6)) continue;
+      const texture: FillTexture =
+        series[si].barTextures?.[i] ?? spec.barTextures?.[i] ?? "auto";
+      const glyph = fillTextureGlyph({ texture, thickness: 1 }, "█");
+      const colorToken = tuiBarColor(
+        series[si].barColors?.[i] ?? spec.barColors?.[i],
+        seriesRole(si),
+      );
+      const barStyle: CellStyle = { fg: colorToken };
+      const xStart = groupStart + si * (barW + innerGap);
+      const topCoord = Math.min(valueCoord, baselineCoord);
+      const bottomCoord = Math.max(valueCoord, baselineCoord);
+      const firstRow = Math.max(0, Math.floor(topCoord));
+      const lastRow = Math.min(ph - 1, Math.ceil(bottomCoord) - 1);
+      for (let row = firstRow; row <= lastRow; row++) {
+        const segTop = Math.max(topCoord, row);
+        const segBottom = Math.min(bottomCoord, row + 1);
+        const frac = segBottom - segTop;
+        if (frac <= 1e-4) continue;
+        let cellGlyph: string;
+        if (frac >= 0.995) {
+          cellGlyph = glyph;
+        } else if (segBottom >= row + 1 - 1e-6) {
+          // Filled portion reaches the bottom of the cell (top edge of a bar).
+          cellGlyph = BLOCK_RAMP[clamp(Math.ceil(frac * 8) - 1, 0, 7)];
+        } else if (segTop <= row + 1e-6) {
+          // Filled portion starts at the top of the cell (bottom edge of a bar).
+          cellGlyph = frac >= 0.45 ? "▀" : "▔";
+        } else {
+          cellGlyph = frac >= 0.5 ? "▀" : "▔";
+        }
+        for (let w = 0; w < barW; w++) chart.put(xStart + w, row, cellGlyph, barStyle);
+      }
+    }
+  }
+
+  // Reference labels & annotations on top of the chart.
+  const labelStyle = (role: ColorToken): CellStyle => ({ fg: role, bg: "surface", bold: true });
+  for (const ref of spec.refs) {
+    if (!ref.label) continue;
+    const role = refColorToken(ref.color);
+    const text = sanitizeText(ref.label);
+    if (!text) continue;
+    const lw = textWidth(text);
+    if (lw > plotW) continue;
+    let col: number;
+    let row: number;
+    if (ref.axis === "x") {
+      col = clamp(categoryCol(ref.value) + 1, 0, plotW - lw);
+      row = 0;
+    } else {
+      col = clamp(plotW - lw - 1, 0, plotW - lw);
+      row = clamp(yRowAt(ref.value) - 1, 0, ph - 1);
+    }
+    chart.putText(col, row, text, labelStyle(role), lw);
+  }
+  for (const note of spec.annotations) {
+    const text = sanitizeText(note.text);
+    if (!text) continue;
+    const lw = Math.min(textWidth(text), plotW);
+    const label = truncateText(text, lw, "…");
+    if (note.x < -0.5 || note.x > n - 0.5 || note.y < yLo || note.y > yHi) continue;
+    const col = clamp(categoryCol(note.x) + 1, 0, plotW - lw);
+    const row = clamp(yRowAt(note.y) - 1, 0, ph - 1);
+    chart.putText(col, row, label, { fg: "text", bg: "surface", bold: true }, lw);
+  }
+
+  // Frame / axes.
+  if (isFrame) {
+    const top = new CellBuffer(width, 1);
+    top.put(frameX, 0, "┌", STYLE.border);
+    top.hline(frameX + 1, 0, width - frameX - 2, "─", STYLE.border);
+    top.put(width - 1, 0, "┐", STYLE.border);
+    rows.push(top);
+  }
+  const body = new CellBuffer(width, ph);
+  body.overlay(chart, plotStartX, 0);
+  const yLabelByRow = new Map<number, string>();
+  yTicks.forEach((tick, i) => {
+    const row = yLabelRowAt(tick.value);
+    if (yLabelByRow.has(row)) return;
+    yLabelByRow.set(row, yLabels[i] ?? tick.label);
+  });
+  if (isFrame) {
+    for (let r = 0; r < ph; r++) {
+      body.put(frameX, r, "│", STYLE.border);
+      body.put(width - 1, r, "│", STYLE.border);
+    }
+    for (const [row, label] of yLabelByRow) {
+      body.putRight(maxYLabelW - 1, row, label, STYLE.muted, maxYLabelW);
+      body.put(frameX, row, "┤", STYLE.border);
+    }
+  } else if (!isMinimal) {
+    const axisX = plotStartX - 1;
+    const axisStyle: CellStyle = axisHeavy ? { fg: "accent" } : STYLE.axis;
+    for (let r = 0; r < ph; r++) body.put(axisX, r, axisHeavy ? "┃" : "│", axisStyle);
+    for (const [row, label] of yLabelByRow) {
+      body.putRight(maxYLabelW - 1, row, label, STYLE.muted, maxYLabelW);
+      body.put(axisX, row, axisHeavy ? "┫" : "┤", axisStyle);
+    }
+  }
+  rows.push(body);
+
+  // Category axis and labels.
+  const axisRow = new CellBuffer(width, 1);
+  if (isFrame) {
+    axisRow.put(frameX, 0, "└", STYLE.border);
+    axisRow.put(width - 1, 0, "┘", STYLE.border);
+    axisRow.hline(frameX + 1, 0, width - frameX - 2, "─", STYLE.border);
+  } else if (!isMinimal) {
+    const axisX = plotStartX - 1;
+    const axisStyle: CellStyle = axisHeavy ? { fg: "accent" } : STYLE.axis;
+    axisRow.put(axisX, 0, axisHeavy ? "┗" : "└", axisStyle);
+    axisRow.hline(axisX + 1, 0, width - axisX - 1, axisHeavy ? "━" : "─", axisStyle);
+  } else {
+    axisRow.hline(plotStartX, 0, plotW, "─", STYLE.grid);
+  }
+  rows.push(axisRow);
+
+  const labelRow = new CellBuffer(width, 1);
+  for (let i = 0; i < n; i++) {
+    const slotStart = chartX + i * slotW;
+    const maxW = Math.max(1, slotW - (slotW >= 3 ? 1 : 0));
+    const label = truncateText(sanitizeText(labels[i]), maxW, "…");
+    const lw = textWidth(label);
+    if (lw === 0) continue;
+    const start = clamp(
+      plotStartX + slotStart + Math.max(0, Math.floor((slotW - lw) / 2)),
+      0,
+      Math.max(0, width - lw),
+    );
+    labelRow.putText(start, 0, label, STYLE.muted, lw);
+  }
+  rows.push(labelRow);
+
+  // Values below each category label, coloured like the corresponding bar.
+  if (spec.showValues) {
+    const valueRow = new CellBuffer(width, 1);
+
+    for (let i = 0; i < n; i++) {
+      const slotStart = chartX + i * slotW;
+      const maxW = Math.max(1, slotW - (slotW >= 3 ? 1 : 0));
+      type ValuePart = { text: string; token: ColorToken };
+      const parts: ValuePart[] = [];
+      series.forEach((entry, si) => {
+        if (si > 0) parts.push({ text: "/", token: "muted" });
+        const rawValue = entry.barValues?.[i];
+        if (rawValue === null || rawValue === undefined || !Number.isFinite(rawValue)) {
+          parts.push({ text: "–", token: "muted" });
+          return;
+        }
+        const token = tuiBarColor(entry.barColors?.[i] ?? spec.barColors?.[i], seriesRole(si));
+        parts.push({ text: formatValue(rawValue), token });
+      });
+      if (parts.length === 0) continue;
+      const full = parts.map((part) => part.text).join("");
+      const fullW = textWidth(full);
+      if (fullW === 0) continue;
+      const start = clamp(
+        plotStartX + slotStart + Math.max(0, Math.floor((slotW - Math.min(fullW, maxW)) / 2)),
+        0,
+        Math.max(0, width - Math.min(fullW, maxW)),
+      );
+      if (fullW <= maxW) {
+        let col = start;
+        for (const part of parts) {
+          const partW = textWidth(part.text);
+          if (partW === 0) continue;
+          valueRow.putText(col, 0, part.text, { fg: part.token }, partW);
+          col += partW;
+        }
+      } else {
+        const shown = truncateText(full, maxW, "…");
+        const token = parts.find((part) => part.token !== "muted")?.token ?? "muted";
+        valueRow.putText(start, 0, shown, { fg: token }, textWidth(shown));
+      }
+    }
+    rows.push(valueRow);
+  }
+
+  if (spec.xLabel) {
+    const xLabelRow = new CellBuffer(width, 1);
+    const label = truncateText(sanitizeText(spec.xLabel), plotW, "…");
+    const lw = textWidth(label);
+    const start = plotStartX + Math.max(0, Math.floor((plotW - lw) / 2));
+    xLabelRow.putText(start, 0, label, STYLE.muted, lw);
+    rows.push(xLabelRow);
+  }
+
+  const wantsLegend = spec.showLegend && (series.length > 1 || series.some((entry) => Boolean(entry.name)));
+  if (wantsLegend) {
+    const entries: LegendEntry[] = series.map((entry, si) => ({
+      label: entry.name ?? `Series ${si + 1}`,
+      role: seriesRole(si),
+      marker: "■",
+    }));
+    rows.push(renderLegend(entries, width));
+  }
+  return CellBuffer.stack(width, rows, 0);
+}
+
 export function renderPlot(spec: PlotSpec, requestedWidth: number): CellBuffer {
   const width = Math.max(1, Math.floor(requestedWidth));
   if (spec.kind === "box") return renderBoxPlot(spec, width);
+  if (spec.kind === "bar") return renderCategoryBars(spec, width);
   if (width < 24) return compactPlot(spec, width);
   return renderCartesian(spec, width);
 }

@@ -27,6 +27,8 @@ export interface GuiLayoutProps {
   minH?: number;
   maxW?: number;
   maxH?: number;
+  pin?: GuiPin;
+  hoverGroup?: boolean;
   grow?: number;
   shrink?: boolean;
   pad?: number;
@@ -47,17 +49,33 @@ export interface GuiLayoutProps {
   role?: string;
   label?: string;
   help?: string;
+  helpSide?: "top" | "bottom" | "left" | "right";
+  helpOpen?: boolean;
   gap?: number;
   align?: GuiAlign;
   justify?: GuiJustify;
   wrap?: boolean;
   fill?: GuiColor;
+  hover?: GuiColor;
+  press?: GuiColor;
   radius?: number;
   border?: GuiColor;
   borderWidth?: number;
+  cursor?: string;
+  /** Visual rotation in degrees (does not change layout bounds). */
+  rotate?: number;
+  /** Transform origin in normalized coordinates; defaults to the node centre. */
+  origin?: { x: number; y: number };
+  onPress?: (event: unknown) => void;
   scrollX?: boolean;
   scrollY?: boolean;
   aspect?: number;
+}
+
+export interface GuiIconProps extends GuiLayoutProps {
+  name?: string;
+  size?: number;
+  color?: GuiColor;
 }
 
 export interface GuiTextProps extends GuiLayoutProps {
@@ -126,6 +144,25 @@ export interface GuiMarkdownProps extends GuiLayoutProps {
 }
 
 /** The subset of `@opencode/ui` the GUI renderer calls. */
+export interface GuiPin {
+  left?: number;
+  top?: number;
+  right?: number;
+  bottom?: number;
+}
+
+export interface GuiIconButtonProps extends GuiLayoutProps {
+  icon: string;
+  label?: string;
+  help?: string;
+  helpSide?: "top" | "bottom" | "left" | "right";
+  helpOpen?: boolean;
+  variant?: string;
+  size?: "small" | "normal" | "large";
+  disabled?: boolean;
+  onPress?: (event: unknown) => void;
+}
+
 export interface GuiUi {
   box(props?: GuiLayoutProps, children?: GuiChild[]): GuiNode;
   row(props?: GuiLayoutProps, children?: GuiChild[]): GuiNode;
@@ -134,6 +171,8 @@ export interface GuiUi {
   rich(items: GuiRichItem[], props?: GuiTextProps): GuiNode;
   chart(props: GuiChartProps): GuiNode;
   image(props: GuiImageProps): GuiNode;
+  icon?(name: string, props?: GuiIconProps): GuiNode;
+  iconButton?(props: GuiIconButtonProps): GuiNode;
   code(props: GuiCodeProps): GuiNode;
   markdown(props: GuiMarkdownProps): GuiNode;
   divider(props?: GuiLayoutProps): GuiNode;
@@ -158,4 +197,6 @@ export interface GuiKit {
   palette: GuiPalette;
   /** Returns a cached host image for an SVG document, or null when unavailable. */
   imageForSvg?: (svg: string) => GuiImage | null | undefined;
+  /** Copies the resolved SVG source path for imported SVG blocks. */
+  copySvgPath?: (src: string) => void;
 }
